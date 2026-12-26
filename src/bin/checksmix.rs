@@ -3,12 +3,15 @@ use checksmix::{
     start_program, write_image,
 };
 use clap::{Parser, Subcommand};
+use source_file::read_source;
 use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process;
 use tracing_subscriber::{EnvFilter, fmt};
+
+mod source_file;
 
 /// The status of a process whose stdout reader has gone: 128 plus SIGPIPE,
 /// what a shell reports for a C tool that SIGPIPE killed.
@@ -223,13 +226,13 @@ fn dispatch_run(
 }
 
 fn assemble_sources(paths: &[PathBuf]) -> Result<MMixAssembler, String> {
-    let reader = |p: &Path| std::fs::read_to_string(p);
     let mut sources: Vec<(String, String)> = Vec::new();
     for path in paths {
-        let src = fs::read_to_string(path)
+        let src = read_source(path)
             .map_err(|err| format!("error reading '{}': {}", path.display(), err))?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let units = MMixAssembler::resolve_includes(&src, &path.to_string_lossy(), base, &reader)?;
+        let units =
+            MMixAssembler::resolve_includes(&src, &path.to_string_lossy(), base, &read_source)?;
         // A trimmed-away segment (blank space, or an INCLUDE resolving to
         // nothing) leaves this input with no translation unit at all.
         if units.is_empty() {

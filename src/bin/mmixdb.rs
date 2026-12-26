@@ -2,12 +2,15 @@ use checksmix::{Command, Debugger, Host, MMixAssembler, StdHost, TrapCode, parse
 use clap::Parser;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
+use source_file::read_source;
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::rc::Rc;
+
+mod source_file;
 
 /// The status of a process whose stdout reader has gone: 128 plus SIGPIPE,
 /// what a shell reports for a C tool that SIGPIPE killed.
@@ -270,14 +273,14 @@ fn print_line(line: &str) {
 /// primary source, add the rest as additional translation units in one
 /// shared symbol space.
 fn assemble_sources(filenames: &[String]) -> Result<MMixAssembler, String> {
-    let reader = |p: &Path| fs::read_to_string(p);
     let paths: Vec<PathBuf> = filenames.iter().map(PathBuf::from).collect();
     let mut sources: Vec<(String, String)> = Vec::new();
     for path in &paths {
-        let src = fs::read_to_string(path)
+        let src = read_source(path)
             .map_err(|err| format!("error reading '{}': {}", path.display(), err))?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let units = MMixAssembler::resolve_includes(&src, &path.to_string_lossy(), base, &reader)?;
+        let units =
+            MMixAssembler::resolve_includes(&src, &path.to_string_lossy(), base, &read_source)?;
         // A trimmed-away segment (blank space, or an INCLUDE resolving to
         // nothing) leaves this input with no translation unit at all.
         if units.is_empty() {

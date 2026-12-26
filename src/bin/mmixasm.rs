@@ -1,11 +1,14 @@
 /// MMIX Assembler - Compile .mms assembly files to .mmo object code
 use checksmix::MMixAssembler;
 use clap::Parser;
+use source_file::read_source;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use tracing_subscriber::{EnvFilter, fmt};
+
+mod source_file;
 
 /// The status of a process whose stdout reader has gone: 128 plus SIGPIPE,
 /// what a shell reports for a C tool that SIGPIPE killed.
@@ -61,10 +64,9 @@ fn main() {
         .output
         .unwrap_or_else(|| inputs[0].with_extension("mmo"));
 
-    let reader = |p: &Path| std::fs::read_to_string(p);
     let mut sources: Vec<(String, String)> = Vec::new();
     for path in &inputs {
-        let src = fs::read_to_string(path).unwrap_or_else(|err| {
+        let src = read_source(path).unwrap_or_else(|err| {
             eprintln!("Error reading '{}': {}", path.display(), err);
             process::exit(1);
         });
@@ -73,8 +75,8 @@ fn main() {
             .map(|s| s.to_string())
             .unwrap_or_else(|| path.display().to_string());
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let units =
-            MMixAssembler::resolve_includes(&src, &name, base, &reader).unwrap_or_else(|err| {
+        let units = MMixAssembler::resolve_includes(&src, &name, base, &read_source)
+            .unwrap_or_else(|err| {
                 eprintln!("{}", err);
                 process::exit(1);
             });
