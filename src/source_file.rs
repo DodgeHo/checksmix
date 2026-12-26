@@ -1,4 +1,4 @@
-//! Reading MMIXAL source files, for every binary that assembles.
+//! Reading MMIXAL source files from disk.
 
 use std::fs;
 use std::io;

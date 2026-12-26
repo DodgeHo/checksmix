@@ -1,14 +1,11 @@
 /// MMIX Assembler - Compile .mms assembly files to .mmo object code
-use checksmix::MMixAssembler;
+use checksmix::{MMixAssembler, read_source};
 use clap::Parser;
-use source_file::read_source;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use tracing_subscriber::{EnvFilter, fmt};
-
-mod source_file;
 
 /// The status of a process whose stdout reader has gone: 128 plus SIGPIPE,
 /// what a shell reports for a C tool that SIGPIPE killed.

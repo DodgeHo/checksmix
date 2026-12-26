@@ -1,16 +1,15 @@
-use checksmix::{Command, Debugger, Host, MMixAssembler, StdHost, TrapCode, parse_command};
+use checksmix::{
+    Command, Debugger, Host, MMixAssembler, StdHost, TrapCode, parse_command, read_source,
+};
 use clap::Parser;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
-use source_file::read_source;
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::rc::Rc;
-
-mod source_file;
 
 /// The status of a process whose stdout reader has gone: 128 plus SIGPIPE,
 /// what a shell reports for a C tool that SIGPIPE killed.

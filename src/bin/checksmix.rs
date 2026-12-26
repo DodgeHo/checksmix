@@ -1,17 +1,14 @@
 use checksmix::{
     Host, MMix, MMixAssembler, MmoDecoder, StdHost, Stop, TrapCode, ValueFormat, entry_point,
-    start_program, write_image,
+    read_source, start_program, write_image,
 };
 use clap::{Parser, Subcommand};
-use source_file::read_source;
 use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process;
 use tracing_subscriber::{EnvFilter, fmt};
-
-mod source_file;
 
 /// The status of a process whose stdout reader has gone: 128 plus SIGPIPE,
 /// what a shell reports for a C tool that SIGPIPE killed.
