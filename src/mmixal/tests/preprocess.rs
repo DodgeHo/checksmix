@@ -386,6 +386,44 @@ fn an_include_error_reports_the_position_a_directive_gives() {
     );
 }
 
+#[test]
+fn an_include_path_ends_before_the_rest_of_its_line() {
+    let files = vec![("lib.mms", "OCTA 1\n"), ("my lib.mms", "OCTA 1\n")];
+
+    for (line, included) in [
+        ("INCLUDE lib.mms words after it", "lib.mms"),
+        ("INCLUDE lib.mms // note", "lib.mms"),
+        ("INCLUDE lib.mms%note", "lib.mms"),
+        ("INCLUDE \"my lib.mms\" // note", "my lib.mms"),
+    ] {
+        let source = expanded("root.mms", line, files.clone());
+        assert_eq!(
+            written(&source),
+            format!("# 1 \"{included}\"\nOCTA 1\n"),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_semicolon_after_an_include_path_fails_as_an_unreadable_file() {
+    for line in [
+        "INCLUDE lib.mms;",
+        "INCLUDE lib.mms ; HALT",
+        "INCLUDE \"lib.mms\" ; HALT",
+    ] {
+        let err = Preprocessor::new()
+            .add_source_with_includes(
+                line,
+                "root.mms",
+                Path::new(""),
+                &fixture_reader(vec![("lib.mms", "SWYM\n")]),
+            )
+            .unwrap_err();
+        assert!(err.contains("cannot read included file"), "{line:?}: {err}");
+    }
+}
+
 // --- leading byte order mark ---
 
 const BOM: &str = "\u{FEFF}";
@@ -697,6 +735,20 @@ fn write_to_reports_a_failed_write() {
     assert_eq!(err.kind(), io::ErrorKind::StorageFull);
 }
 
+#[test]
+fn write_to_drops_an_indented_comment_line() {
+    let mut source = Preprocessor::new();
+    source.add_source(
+        "Main SWYM\n  * note\n\t; HALT\n  // note; HALT\nSWYM\n",
+        "a.mms",
+    );
+
+    assert_eq!(
+        written(&source),
+        "# 1 \"a.mms\"\nMain SWYM\n# 5 \"a.mms\"\nSWYM\n"
+    );
+}
+
 // --- reading directives ---
 
 #[test]
@@ -873,6 +925,42 @@ fn positions_past_the_first_piece_are_right() {
             err,
             format!("root.mms:{}:20: Undefined symbol: nowhere", 1203 + offset)
         );
+    }
+}
+
+#[test]
+fn a_name_defined_past_the_first_piece_is_part_of_the_expression() {
+    let filler = FILLER_LINE.repeat(600);
+    assert!(filler.len() > PIECE_SIZE);
+
+    for (name, value, warning) in [
+        (
+            "Later",
+            4,
+            "`& Later` is read as part of the expression, not a comment",
+        ),
+        (
+            "Nowhere",
+            5,
+            "`& Nowhere` is read as a comment: `Nowhere` is not defined",
+        ),
+    ] {
+        let root = format!("Main SET $1,5 & {name} words here\n{filler}Later SWYM\n");
+        let plain = format!("Main SET $1,{value}\n{filler}Later SWYM\n");
+        let run = |piece_size| outcome(expanded("root.mms", &root, vec![]), piece_size);
+
+        let whole = run(usize::MAX);
+
+        assert_eq!(
+            whole.warnings,
+            [format!("root.mms:1:15: warning: {warning}")]
+        );
+        assert_eq!(
+            whole.object,
+            outcome(expanded("root.mms", &plain, vec![]), usize::MAX).object
+        );
+        assert_eq!(run(1), whole);
+        assert_eq!(run(PIECE_SIZE), whole);
     }
 }
 

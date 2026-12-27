@@ -101,7 +101,8 @@ impl MMixAssembler {
     /// a register with a pure value into a register (register-pure
     /// subtraction included); register-register subtraction gives a pure
     /// value; every other operator applied to a register is an error, as is
-    /// every non-`+` unary operator.
+    /// every non-`+` unary operator. An expression ends before an operator
+    /// that opens a comment.
     pub(super) fn eval_expr(&self, pair: pest::iterators::Pair<Rule>) -> Result<ExprValue, String> {
         match pair.as_rule() {
             // Wraps exactly one `expr`; some call sites hand this container
@@ -112,7 +113,11 @@ impl MMixAssembler {
                 let mut acc = self.eval_expr(parts.required()?)?;
                 while let Some(op) = parts.next() {
                     let (line, col) = self.position(&op);
-                    let rhs = self.eval_expr(parts.required()?)?;
+                    let operand = parts.required()?;
+                    if self.opens_comment(&op, &operand) {
+                        break;
+                    }
+                    let rhs = self.eval_expr(operand)?;
                     acc = self.apply_weak(op.as_str(), acc, rhs, line, col)?;
                 }
                 Ok(acc)
@@ -122,7 +127,11 @@ impl MMixAssembler {
                 let mut acc = self.eval_expr(parts.required()?)?;
                 while let Some(op) = parts.next() {
                     let (line, col) = self.position(&op);
-                    let rhs = self.eval_expr(parts.required()?)?;
+                    let operand = parts.required()?;
+                    if self.opens_comment(&op, &operand) {
+                        break;
+                    }
+                    let rhs = self.eval_expr(operand)?;
                     acc = self.apply_strong(op.as_str(), acc, rhs, line, col)?;
                 }
                 Ok(acc)
@@ -189,6 +198,51 @@ impl MMixAssembler {
         }
     }
 
+    /// The name `operand` holds when `operator` stands between blanks and
+    /// words follow the name: part of the expression when the name is defined,
+    /// the start of a comment when it is not.
+    pub(super) fn worded_name<'i>(
+        operator: &pest::iterators::Pair<'i, Rule>,
+        operand: &pest::iterators::Pair<'i, Rule>,
+    ) -> Option<pest::iterators::Pair<'i, Rule>> {
+        let operator = operator.as_span();
+        if !operator.get_input()[..operator.start()].ends_with([' ', '\t']) {
+            return None;
+        }
+        let name = Self::lone_name(operand.clone())?;
+        let span = name.as_span();
+        let after = span.get_input()[span.end()..].trim_start_matches([' ', '\t']);
+        Self::opens_with_words(after).then_some(name)
+    }
+
+    /// The name that is all of `operand`, unary operators aside.
+    fn lone_name(operand: pest::iterators::Pair<Rule>) -> Option<pest::iterators::Pair<Rule>> {
+        match operand.as_rule() {
+            Rule::global_id => Some(operand),
+            Rule::term | Rule::data_term => {
+                let mut parts = operand.into_inner();
+                let first = parts.next()?;
+                parts
+                    .next()
+                    .is_none()
+                    .then_some(first)
+                    .and_then(Self::lone_name)
+            }
+            Rule::primary | Rule::data_primary => {
+                Self::lone_name(operand.into_inner().next_back()?)
+            }
+            _ => None,
+        }
+    }
+
+    fn opens_comment(
+        &self,
+        operator: &pest::iterators::Pair<Rule>,
+        operand: &pest::iterators::Pair<Rule>,
+    ) -> bool {
+        Self::worded_name(operator, operand).is_some_and(|name| !self.is_defined(name.as_str()))
+    }
+
     /// A `string_literal` standing where a parenthesized group needs its
     /// one value: its single character, or an error naming how many
     /// characters it holds. `eval_data_primary_atoms` is the path for a
@@ -208,25 +262,33 @@ impl MMixAssembler {
         ))
     }
 
+    /// The operand of `pair`, when no other joins it before any comment.
+    fn sole_operand<'i>(
+        &self,
+        pair: pest::iterators::Pair<'i, Rule>,
+    ) -> Option<pest::iterators::Pair<'i, Rule>> {
+        let mut parts = pair.into_inner();
+        let first = parts.next()?;
+        match parts.next() {
+            None => Some(first),
+            Some(operator) => parts
+                .next()
+                .is_some_and(|operand| self.opens_comment(&operator, &operand))
+                .then_some(first),
+        }
+    }
+
     /// Whether `data_expr` is `BYTE ""`'s one exempt shape: a bare string,
     /// with no unary wrap, sibling term or primary, and no content. Its
     /// empty string assembles as one zero unit and warns, not the error
     /// every other position gives one.
-    pub(super) fn is_bare_empty_string(data_expr: &pest::iterators::Pair<Rule>) -> bool {
-        let mut terms = data_expr.clone().into_inner();
-        let Some(term) = terms.next() else {
+    pub(super) fn is_bare_empty_string(&self, data_expr: &pest::iterators::Pair<Rule>) -> bool {
+        let Some(primary) = self
+            .sole_operand(data_expr.clone())
+            .and_then(|term| self.sole_operand(term))
+        else {
             return false;
         };
-        if terms.next().is_some() {
-            return false;
-        }
-        let mut primaries = term.into_inner();
-        let Some(primary) = primaries.next() else {
-            return false;
-        };
-        if primaries.next().is_some() {
-            return false;
-        }
         let mut children = primary.into_inner();
         let Some(child) = children.next() else {
             return false;
@@ -283,7 +345,7 @@ impl MMixAssembler {
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<Vec<ExprValue>, String> {
         let data_expr = Self::data_expr(pair)?;
-        if Self::is_bare_empty_string(&data_expr) {
+        if self.is_bare_empty_string(&data_expr) {
             return Ok(vec![ExprValue::Pure(0)]);
         }
         Ok(self.eval_data_expr_atoms(data_expr)?.into_vec())
@@ -308,12 +370,13 @@ impl MMixAssembler {
         )?;
         while let Some(op) = parts.next() {
             let (line, col) = self.position(&op);
-            let rhs = child(
-                self,
-                parts
-                    .next()
-                    .ok_or_else(|| "an operator needs a right operand".to_string())?,
-            )?;
+            let operand = parts
+                .next()
+                .ok_or_else(|| "an operator needs a right operand".to_string())?;
+            if self.opens_comment(&op, &operand) {
+                break;
+            }
+            let rhs = child(self, operand)?;
             atoms = atoms.merge(rhs, |lhs, rhs| {
                 apply(self, op.as_str(), lhs, rhs, line, col)
             })?;

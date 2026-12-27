@@ -255,14 +255,6 @@ fn test_column_one_local_label_with_a_digit_is_unknown_operation() {
 }
 
 #[test]
-fn test_column_one_local_label_with_a_remark_marker_is_unknown_operation() {
-    assert_eq!(
-        assemble_err("2H * note\n\tTRAP 0,Halt,0"),
-        "<test>:1:4: syntax error: unknown operation: 2H * note"
-    );
-}
-
-#[test]
 fn test_indented_lone_word_with_trailing_blanks_drops_them() {
     assert_eq!(
         assemble_err("SET $1,0\n\tFoo  \nSET $2,0"),
@@ -322,16 +314,6 @@ fn test_pop_partial_operand_list_is_an_error() {
 }
 
 // ---- The remark boundary against multi-operand counts -------------------
-
-#[test]
-fn test_swym_one_operand_then_digit_is_a_dropped_operand_error() {
-    assert!(assemble_err("SWYM 1 2").contains("a remark cannot begin with `2`"));
-}
-
-#[test]
-fn test_trap_two_operand_then_digit_is_a_dropped_operand_error() {
-    assert!(assemble_err("TRAP 0,1 2").contains("a remark cannot begin with `2`"));
-}
 
 #[test]
 fn test_trap_blanks_around_comma_still_parse() {

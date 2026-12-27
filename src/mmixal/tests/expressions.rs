@@ -196,18 +196,11 @@ fn test_percent_after_a_closed_group_opens_a_comment() {
 
 #[test]
 fn test_semicolon_after_an_expression_starts_a_new_statement() {
-    // `;` no longer opens a comment: `text` is a second statement, a
-    // bare label needing no leading blank, defined at SET's address.
     let mut asm = MMixAssembler::new("SET $1,5;text", "<test>");
     asm.parse()
         .unwrap_or_else(|e| panic!("failed to parse: {e}"));
     assert_eq!(asm.instructions[0].1, MMixInstruction::SETL(1, 5));
     assert_eq!(asm.labels.get("text"), Some(&4));
-}
-
-#[test]
-fn test_whitespace_after_a_weak_operator_is_a_syntax_error() {
-    assert!(assemble_err("SETL $1,2 + 3").contains("a remark cannot begin with"));
 }
 
 #[test]
@@ -961,6 +954,23 @@ fn test_bare_empty_string_pass1_pass2_agree() {
     assert_eq!(asm.labels.get("Label"), Some(&9));
     assert_eq!(asm.instructions[0].1, MMixInstruction::OCTA(9));
     assert_eq!(asm.instructions[2].1, MMixInstruction::BYTE(7));
+}
+
+#[test]
+fn test_bare_empty_string_before_a_comment_still_assembles_as_one_zero_byte() {
+    for tail in ["- load words", "& load words", "- (see below)"] {
+        let mut asm = MMixAssembler::new(&format!("\tBYTE \"\" {tail}"), "<test>");
+        asm.parse()
+            .unwrap_or_else(|e| panic!("failed to parse with {tail:?}: {e}"));
+        assert_eq!(asm.instructions.len(), 1, "for {tail:?}");
+        assert_eq!(asm.instructions[0].1, MMixInstruction::BYTE(0));
+        assert_eq!(
+            asm.warnings().len(),
+            2,
+            "for {tail:?}: {:?}",
+            asm.warnings()
+        );
+    }
 }
 
 #[test]

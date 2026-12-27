@@ -12,6 +12,14 @@ use crate::mmo::SpecialBlock;
 use std::sync::Arc;
 use tracing::debug;
 
+/// A name at which a directive read the start of a comment in pass 1.
+struct CommentName {
+    qualified: String,
+    file: String,
+    line: usize,
+    column: usize,
+}
+
 /// Whether binding a statement's label first rejects a location counter
 /// past the end of the address space. `Skipped` has three reasons: an arm
 /// that has just aligned the counter was already rejected there, at its
@@ -83,7 +91,12 @@ impl MMixAssembler {
     fn parse_two_pass(&mut self) -> Result<(), String> {
         debug!("Pass 1: Collecting labels and symbols");
 
-        self.walk_lines(Self::first_pass_line)?;
+        let mut comment_names = Vec::new();
+        self.walk_lines(|assembler, line_pair, source| {
+            assembler.first_pass_line(line_pair, source, &mut comment_names)
+        })?;
+
+        self.reject_later_names(&comment_names)?;
 
         if let Some((file, line, col)) = &self.bspec_open_site {
             return Err(format!(
@@ -122,17 +135,7 @@ impl MMixAssembler {
 
         debug!("Pass 2: Generating instructions");
 
-        self.walk_lines(|assembler, line_pair, _| {
-            for stmt_pair in line_pair.into_inner() {
-                if stmt_pair.as_rule() == Rule::statement {
-                    let (line, col) = assembler.position(&stmt_pair);
-                    assembler
-                        .second_pass_statement(stmt_pair)
-                        .map_err(|e| assembler.locate_fallback(e, line, col))?;
-                }
-            }
-            Ok(())
-        })?;
+        self.walk_lines(|assembler, line_pair, _| assembler.second_pass_line(line_pair))?;
 
         self.current_addr = saved_addr;
         self.past_end = saved_past_end;
@@ -186,86 +189,137 @@ impl MMixAssembler {
         self.origin = origin.clone();
     }
 
-    /// Pass 1's per-line walk. Tracks where the current `;`-delimited
-    /// segment began and whether its statement was a bare label, so a
-    /// segment's candidate remark is diagnosed by the matching function and
-    /// never blamed on a sibling's parens. The rule that an indented line
-    /// has no label field applies only to a line's own first segment -- a
-    /// statement after `;` keeps reading a label, wherever the physical
-    /// line started.
+    /// Pass 1's per-line walk. A statement that is a bare label hands the text
+    /// after it to the lone-label check, and any other statement to the remark
+    /// check. The rule that an indented line has no label field applies only to
+    /// a line's own first statement -- a statement after `;` keeps reading a
+    /// label, wherever the physical line started.
     fn first_pass_line(
         &mut self,
         line_pair: pest::iterators::Pair<Rule>,
         source: &str,
+        comment_names: &mut Vec<CommentName>,
     ) -> Result<(), String> {
-        let mut segment_start = line_pair.as_span().start();
-        let line_indented = Self::line_opens_indented(source, segment_start);
-        let mut is_first_segment = true;
-        let mut has_statement = false;
-        // `Some(label_pair)` exactly when the current segment's statement
-        // is a bare label with no instruction or directive attached.
-        let mut bare_label: Option<pest::iterators::Pair<Rule>> = None;
+        let line_indented = Self::line_opens_indented(source, line_pair.as_span().start());
+        let mut is_first_statement = true;
+        let mut pairs = line_pair.into_inner().peekable();
 
-        for stmt_pair in line_pair.into_inner() {
-            match stmt_pair.as_rule() {
+        while let Some(stmt_pair) = pairs.next() {
+            if stmt_pair.as_rule() != Rule::statement {
+                self.check_remark(&stmt_pair, source, !is_first_statement)?;
+                continue;
+            }
+            let indented = std::mem::take(&mut is_first_statement) && line_indented;
+            let segment_start = stmt_pair.as_span().start();
+            if indented
+                && let Some(label_pair) = Self::statement_label_pair(&stmt_pair)
+                && stmt_pair.as_span().end() > label_pair.as_span().end()
+            {
+                return Err(self.indented_label_statement_error(
+                    &stmt_pair,
+                    &label_pair,
+                    source,
+                    segment_start,
+                ));
+            }
+            if pairs
+                .peek()
+                .is_some_and(|next| next.as_rule() == Rule::remark)
+            {
+                comment_names.extend(self.directive_comment_name(&stmt_pair));
+            }
+            let bare_label = Self::statement_is_label_only(&stmt_pair)
+                .then(|| stmt_pair.clone().into_inner().next())
+                .flatten();
+            let (line, col) = self.position(&stmt_pair);
+            self.first_pass_statement(stmt_pair)
+                .map_err(|e| self.locate_fallback(e, line, col))?;
+            if let Some(label_pair) = bare_label {
+                let remark = pairs.next_if(|next| next.as_rule() == Rule::remark);
+                self.check_lone_label(
+                    &label_pair,
+                    remark.as_ref(),
+                    source,
+                    segment_start,
+                    indented,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Pass 2's per-line walk: assembles each statement, then warns of what
+    /// rule 5 settles between the last one and the text past it.
+    fn second_pass_line(&mut self, line_pair: pest::iterators::Pair<Rule>) -> Result<(), String> {
+        let mut last_statement = None;
+        for pair in line_pair.into_inner() {
+            match pair.as_rule() {
                 Rule::statement => {
-                    has_statement = true;
-                    if is_first_segment
-                        && line_indented
-                        && let Some(label_pair) = Self::statement_label_pair(&stmt_pair)
-                        && stmt_pair.as_span().end() > label_pair.as_span().end()
-                    {
-                        return Err(self.indented_label_statement_error(
-                            &stmt_pair,
-                            &label_pair,
-                            source,
-                            segment_start,
-                        ));
-                    }
-                    bare_label = Self::statement_is_label_only(&stmt_pair)
-                        .then(|| stmt_pair.clone().into_inner().next())
-                        .flatten();
-                    let (line, col) = self.position(&stmt_pair);
-                    self.first_pass_statement(stmt_pair)
+                    let (line, col) = self.position(&pair);
+                    last_statement = Some(pair.clone());
+                    self.second_pass_statement(pair)
                         .map_err(|e| self.locate_fallback(e, line, col))?;
                 }
                 Rule::remark => {
-                    if let Some(label_pair) = bare_label.as_ref()
-                        && stmt_pair.as_str().is_empty()
-                    {
-                        if let Some(err) = self.bare_reserved_mnemonic_error(
-                            label_pair,
-                            &stmt_pair,
-                            source,
-                            segment_start,
-                        ) {
-                            return Err(err);
-                        }
-                        if is_first_segment && line_indented {
-                            return Err(self.indented_bare_label_error(
-                                label_pair,
-                                &stmt_pair,
-                                source,
-                                segment_start,
-                            ));
-                        }
+                    if let Some(statement) = last_statement.take() {
+                        self.warn_about_comment(statement, &pair);
                     }
-                    if bare_label.is_some() {
-                        self.diagnose_unrecognized_opcode(&stmt_pair, source, segment_start)?;
-                    } else {
-                        self.check_remark(&stmt_pair, source, segment_start, has_statement)?;
-                    }
-                    // Skip the `;` that follows, if any, so the next
-                    // segment starts clean.
-                    segment_start = stmt_pair.as_span().end() + 1;
-                    is_first_segment = false;
-                    has_statement = false;
-                    bare_label = None;
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Rejects a name of `comment_names` that a later line defines: the
+    /// directive that read it needed its value in pass 1.
+    fn reject_later_names(&self, comment_names: &[CommentName]) -> Result<(), String> {
+        for CommentName {
+            qualified,
+            file,
+            line,
+            column,
+        } in comment_names
+        {
+            if self.labels.contains_key(qualified) || self.symbols.contains_key(qualified) {
+                return Err(format!(
+                    "{file}:{line}:{column}: Undefined symbol: {qualified}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The name at which a comment opens in the operand of `statement`, when it
+    /// is a directive that takes that operand's value in pass 1.
+    fn directive_comment_name(
+        &self,
+        statement: &pest::iterators::Pair<Rule>,
+    ) -> Option<CommentName> {
+        let directive = statement.clone().into_inner().next_back()?;
+        if directive.as_rule() != Rule::directive
+            || !matches!(
+                directive.into_inner().next()?.as_rule(),
+                Rule::is_directive
+                    | Rule::greg_directive
+                    | Rule::loc_directive
+                    | Rule::local_directive
+                    | Rule::bspec_directive
+            )
+        {
+            return None;
+        }
+        let [_, _, name] = Self::last_worded_name(statement.clone())?;
+        if self.is_defined(name.as_str()) {
+            return None;
+        }
+        let (line, column) = self.position(&name);
+        Some(CommentName {
+            qualified: self.qualify_name(name.as_str()),
+            file: self.current_filename.clone(),
+            line,
+            column,
+        })
     }
 
     /// First pass: collect labels and process IS/PREFIX directives.

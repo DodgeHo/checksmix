@@ -69,7 +69,7 @@ impl MMixAssembler {
     /// contributes one, matching pass 2's synthesized zero.
     fn data_value_unit_count(&self, value: pest::iterators::Pair<Rule>) -> Result<u64, String> {
         let data_expr = Self::data_expr(value)?;
-        if Self::is_bare_empty_string(&data_expr) {
+        if self.is_bare_empty_string(&data_expr) {
             return Ok(1);
         }
 
@@ -158,7 +158,7 @@ impl MMixAssembler {
     }
 
     /// Record a warning at `line:col`, `message` following "warning: ".
-    fn warn(&mut self, line: usize, col: usize, message: String) {
+    pub(super) fn warn(&mut self, line: usize, col: usize, message: String) {
         self.warnings.push(format!(
             "{}:{}:{}: warning: {}",
             self.current_filename, line, col, message
@@ -184,7 +184,7 @@ impl MMixAssembler {
         for value in values_pair.into_inner() {
             let (line, col) = self.position(&value);
             let text = value.as_str().trim();
-            if Self::is_bare_empty_string(&Self::data_expr(value.clone())?) {
+            if self.is_bare_empty_string(&Self::data_expr(value.clone())?) {
                 self.warn(
                     line,
                     col,

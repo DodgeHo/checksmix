@@ -76,69 +76,51 @@ XOR.
 
 ## Line structure
 
-A statement has three fields, LABEL, OP and EXPR, with blanks between them:
+A line reads `LABEL STATEMENT IGNORE`:
 
 ```
 Loop    ADD     $1,$1,1     count one more item
 ```
 
-Here `Loop` is the label, `ADD` the operation and `$1,$1,1` the expression
-field. The rest is a remark, which the assembler ignores.
+Here `Loop` is the label, `ADD $1,$1,1` the statement and the rest a comment.
+[`tests/line_rules.rs`](tests/line_rules.rs) is the specification of these five
+rules. The first three are Knuth's (*The Art of Computer Programming*, Volume 1,
+Fascicle 1, §1.3.2′) and the last two are checksmix's own.
+
+1. A line whose first nonblank character is not an ASCII letter, a digit, `:`
+   or `_` is a comment, as are `// note` and an indented `* note`. A `#` in
+   column 1 can open a [line directive](#line-directives).
+2. The statement ends at the first blank after its operands. The rest of the
+   line is a comment, whatever it holds, `;` included:
+   `SET $1,5 load five; SET $2,6` sets only `$1`. Text that touches the
+   statement, as in `HALT+3`, is an error. After a label that has no operation,
+   text that cannot be read as an operation or an operand is a comment, as in
+   `Loop // top`.
+3. A `;` straight after the operands, blanks allowed, starts another statement:
+   `SET $1,5 ; SET $2,6` sets both, and `SET $1,5 ; load five` is an error. A
+   `;` where a statement should start opens a comment.
+4. An operator with blanks on both sides continues the expression:
+   `SET $1,2 + 3` sets 5. `%` and `//` never do; after a blank they open a
+   comment.
+5. When rule 4 meets a name with words after it, a defined name is part of the
+   expression and an undefined one opens a comment. Both warn, and parentheses
+   settle it without a warning: `SET $1,(5 & Base) as planned`. A `(` that
+   opens no complete expression opens a comment too, with a warning:
+   `SET $1,5 - (see below)`. So does any other operator between blanks that no
+   operand follows: `BYTE 1 + , 2`.
 
 **Labels.** A label starts in column 1. An indented line has no label field, so
 its first word must be an operation. An indented `Foo SET $1,2` is an error. A
 label may stand alone on its line, but a label followed by a word that is not an
-operation, as in `Foo bar`, is an error. A mnemonic may also start in column 1,
-where MMIXAL would read it as a label.
+operation, as in `Foo bar`, is an error. A statement after `;` may have a label,
+even on an indented line. A mnemonic may also start in column 1, where MMIXAL
+would read it as a label.
 
 **Case.** Mnemonics and directives are upper case. `add` is an ordinary symbol.
-
-**Several statements.** `;` separates statements, with or without blanks around
-it. A statement after `;` may have a label, even on an indented line:
-
-```
-        SETL $1,1; ADD $1,$1,1
-        SETL $1,1; Foo SETL $2,1
-```
-
-**Comment lines.** A line is a comment if its first character, in column 1, is
-anything but an ASCII letter, a digit, `:`, `_` or a blank. Lines that start
-with `%`, `*`, `#`, `/`, `-` or `;` are all comments, except that `#` can open a
-[line directive](#line-directives). This rule does not cover indented lines. An
-indented `* note` is an unknown operation, and an indented
-`; HALT` assembles the `HALT`. Start an indented comment with `%`.
-
-**Remarks.** Commentary after a statement needs no marker. MMIXAL ignores
-everything after EXPR (Knuth, *The Art of Computer Programming*, Volume 1,
-Fascicle 1, §1.3.2′). checksmix ignores it too, but adds restrictions of its
-own to catch mistyped operands. It refuses a remark that:
-
-- touches the statement, with no blank between them
-- starts with a digit
-- starts with one of `, + - * / ~ & | ^ < > $`
-
-| Statement | Result |
-| --- | --- |
-| `ADD $1,$2,$3 sum of the parts` | assembles |
-| `HALT 2 apples` | error: a remark cannot begin with `2` |
-| `SETL $1,2 + 3` | error: a remark cannot begin with `+` |
-| `SET $1,2 / 3` | error: a remark cannot begin with `/` |
-| `SET $1,2/3` | assembles; `2/3` is one expression, equal to 0 |
-
-A remark ends at the next `;`, where a new statement begins.
 
 An operation whose operand is optional, such as `TRAP`, `POP` or `GREG`, reads
 the next word as that operand. `TRAP stop here` fails because `stop` is an
 undefined symbol. Write `TRAP % stop here`.
-
-**`%` comments.** In checksmix a `%` after a statement starts a comment that
-runs to the end of the line, and a `;` inside it does not start a statement. In
-MMIXAL `%` is only the remainder operator, and text after it is ignored because
-it follows EXPR.
-
-Leave a blank before the `%`. `SETL $1,1%note` asks for the remainder of 1
-divided by `note`. A `%` inside a remark has no effect, so
-`SETL $1,1 note % more; HALT` still assembles the `HALT`.
 
 **Blanks around commas.** checksmix accepts `TRAP 0, Time, 2`. MMIXAL ends the
 expression field at the first blank.
@@ -236,18 +218,21 @@ A constant of 2⁶⁴ or more is also reduced mod 2⁶⁴:
 `OCTA 18446744073709551621` assembles 5. Each instruction field then limits the
 value it accepts (see [Operand ranges](#operand-ranges)).
 
-**Blanks.** Outside parentheses a blank ends the expression. Write `SETI $1,-5`,
-because `SETI $1,- 5` is an error. Inside parentheses checksmix allows blanks,
-as in `SET $1,(2 + 3)`; MMIXAL does not.
+**Blanks.** An expression may hold blanks around an operator, on both sides:
+`SET $1,2 + 3` sets 5. Any other blank ends it, so `SETI $1,- 5` is an error;
+write `SETI $1,-5`. Inside parentheses checksmix allows blanks anywhere, which
+MMIXAL does not. [Line structure](#line-structure) says where the comment
+starts.
 
-**`%` after a blank.** Inside an expression `%` is the remainder operator. After
-the blank that ends an expression, it starts a comment:
+**`%` and `//` after a blank.** Inside an expression `%` is the remainder
+operator and `//` the fraction operator. After a blank they open a comment:
 
 | Statement | `$1` |
 | --- | --- |
 | `SET $1,5%3` | 2 |
 | `SET $1,(5 % 3)` | 2 |
 | `SET $1,5 % 3` | 5, with `% 3` a comment |
+| `SET $1,5 // 3` | 5, with `// 3` a comment |
 | `SET $1,(2 + 3) % sum` | 5, with `% sum` a comment |
 
 **Registers.** A value is either pure (a number or an address) or a register
@@ -311,8 +296,10 @@ includes itself, directly or through another, is an error, and so is a file that
 cannot be read. Errors inside an included file name that file and its own line
 numbers. `INCLUDE`s nest at most 200 files deep.
 
-`INCLUDE` needs a line of its own, without a label. The file name runs to the
-end of the line or to a `%`, so a `;` becomes part of the name.
+`INCLUDE` needs a line of its own, without a label. A quoted file name ends at
+its closing quote and an unquoted one at the first blank or `%`, so quote a path
+that holds a blank. The rest of the line is a comment, but a `;` after the name
+fails as a file that cannot be read.
 
 ### Line directives
 

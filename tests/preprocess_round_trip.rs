@@ -32,6 +32,19 @@ fn preprocess(source: String, name: &Path) -> Option<Preprocessor> {
 /// A source line: its file, its line number and its text.
 type Line = (PathBuf, usize, String);
 
+/// The path an `INCLUDE` operand names: up to the closing quote, or else up to
+/// the first blank or `%`.
+fn included_name(operand: &str) -> &str {
+    let operand = operand.trim_start();
+    let name = match operand.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => operand
+            .split(|c: char| c.is_whitespace() || c == '%')
+            .next(),
+    };
+    name.unwrap()
+}
+
 /// Every line of `path` that is no blank, comment or `INCLUDE`, with the lines
 /// each `INCLUDE` names in its place.
 fn statement_lines(path: &Path, read: &impl Fn(&Path) -> io::Result<String>) -> Vec<Line> {
@@ -39,12 +52,11 @@ fn statement_lines(path: &Path, read: &impl Fn(&Path) -> io::Result<String>) -> 
     let text = source.strip_prefix('\u{FEFF}').unwrap_or(&source);
     let mut lines = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let first = line.chars().next().unwrap_or(' ');
-        if let Some(operand) = line.trim_start().strip_prefix("INCLUDE ") {
-            let name = operand.split('%').next().unwrap().trim().trim_matches('"');
-            lines.extend(statement_lines(&path.with_file_name(name), read));
-        } else if !line.trim().is_empty()
-            && (first.is_ascii_alphanumeric() || matches!(first, ' ' | '\t' | ':' | '_'))
+        let content = line.trim_start();
+        if let Some(operand) = content.strip_prefix("INCLUDE ") {
+            let included = path.with_file_name(included_name(operand));
+            lines.extend(statement_lines(&included, read));
+        } else if content.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '_'))
         {
             lines.push((path.to_path_buf(), index + 1, line.to_string()));
         }
@@ -126,11 +138,12 @@ fn preprocessed_files_assemble_as_the_originals() {
 
 #[test]
 fn every_mix_of_lines_keeps_each_statement_at_its_position() {
-    const LINES: [&str; 5] = [
+    const LINES: [&str; 6] = [
         " SWYM\n",
         "\n",
         "% comment\n",
-        "INCLUDE lib.mms\n",
+        "  * indented comment\n",
+        "INCLUDE lib.mms words\n",
         "\n\n\n\n\n\n\n\n",
     ];
     const LENGTH: u32 = 5;

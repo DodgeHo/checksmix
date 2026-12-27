@@ -1,0 +1,27 @@
+# Each value follows from MMIXAL's operator precedence
+# (https://mmix.cs.hm.edu/doc/mmixal.html): the strong operators
+# * / // % << >> & bind tighter than the weak + - | ^, and operators of
+# one strength apply from left to right. Base is 100.
+exit 0
+line closed-up 375
+line group 375
+line spaced 375
+line one-sided 375
+line names-closed 0
+line names-spaced 4
+line name-sum 108
+line precedence 14
+line left-assoc 12
+line percent 5
+line percent-number 5
+line remainder 2
+line slashes 5
+line c-style 5
+line dashes 5
+line hash 5
+line two-semicolons 5
+line words 5
+line digits 5
+line semi-in-words 5
+line semi-in-slashes 5
+line separator 6

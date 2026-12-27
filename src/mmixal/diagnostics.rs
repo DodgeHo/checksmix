@@ -1,22 +1,8 @@
-//! Error and warning message construction: parse-error formatting, remark ambiguity, and statement-shape diagnostics.
+//! Error and warning message construction: parse-error formatting, the text past a statement, and statement-shape diagnostics.
 
 use super::MMixAssembler;
 use super::MMixalParser;
 use super::Rule;
-
-/// Why a candidate remark is mistakable for part of the statement rather
-/// than commentary a reader could set apart.
-enum RemarkAmbiguity {
-    /// No blank separates the remark from the statement, so nothing marks
-    /// where the statement ended.
-    Abutting,
-    /// The remark opens with a digit or one of the twelve
-    /// [`MMixAssembler::REMARK_CONTINUATION_CHARS`]. A leading digit is a
-    /// guard against a dropped operand separator, not a claim that an
-    /// expression wanted it; a leading continuation character could extend
-    /// the expression or operand list it follows.
-    LeadingChar(char),
-}
 
 impl MMixAssembler {
     /// The line and column in the source of `pair`, a node of the line being
@@ -120,6 +106,14 @@ impl MMixAssembler {
         }
     }
 
+    /// The line and column in the source of byte `offset` of `source`.
+    fn position_at(&self, source: &str, offset: usize) -> (usize, usize) {
+        let at = pest::Position::new(source, offset)
+            .map(|p| p.line_col())
+            .unwrap_or((1, 1));
+        self.origin.position(at)
+    }
+
     /// Format a re-parse `error` (from testing a substring of `source` in
     /// isolation) as a diagnostic in `source`'s own coordinates.
     /// `base_offset` is where that substring began in `source`; pest's own
@@ -134,10 +128,7 @@ impl MMixAssembler {
             pest::error::InputLocation::Pos(p) => p,
             pest::error::InputLocation::Span((s, _)) => s,
         };
-        let at = pest::Position::new(source, base_offset + sub_pos)
-            .map(|p| p.line_col())
-            .unwrap_or((1, 1));
-        let (line, col) = self.origin.position(at);
+        let (line, col) = self.position_at(source, base_offset + sub_pos);
         let filename = &self.current_filename;
         let expected_msg = Self::describe_expected(&error.variant);
         format!("{filename}:{line}:{col}: syntax error: expected {expected_msg}")
@@ -208,124 +199,293 @@ impl MMixAssembler {
         }
     }
 
-    /// Byte offset of the first `%` in `segment` that sits outside a
-    /// string or character literal, or `segment.len()` when there is
-    /// none. The unknown-operation diagnostic prints `segment[..cut]` as
-    /// the offending statement, so a literal's own `%` (`BYTE "50%"`) is
-    /// never mistaken for this release's comment opener and truncated
-    /// mid-literal.
-    fn segment_comment_start(segment: &str) -> usize {
+    /// Byte offset of the first of `stops` in `segment` that sits outside a
+    /// string or character literal, or `segment.len()` when there is none.
+    fn first_outside_literals(segment: &str, stops: &[char]) -> usize {
         let mut chars = segment.char_indices();
         while let Some((idx, ch)) = chars.next() {
             if Self::skip_literal(&mut chars, ch) {
                 continue;
             }
-            if ch == '%' {
+            if stops.contains(&ch) {
                 return idx;
             }
         }
         segment.len()
     }
 
-    /// Characters that could extend a bare expression or an operand list.
-    /// A remark opening with one of these, right after the blank that ends
-    /// the operand field, would read as continuing the statement rather
-    /// than as commentary -- dropping an operand in silence if it were
-    /// ignored.
-    const REMARK_CONTINUATION_CHARS: [char; 12] =
-        [',', '+', '-', '*', '/', '~', '&', '|', '^', '<', '>', '$'];
-
-    /// `None` when `text`, preceded by `blank_before`, reads as a remark;
-    /// `Some` naming the ambiguity otherwise. Rule 1 -- `EXPR` is greedy -- has
-    /// already run by the time this is called: `text` is only ever what
-    /// `EXPR` left behind.
-    fn remark_ambiguity(text: &str, blank_before: bool) -> Option<RemarkAmbiguity> {
-        if !blank_before {
-            return Some(RemarkAmbiguity::Abutting);
-        }
-        let first = text.chars().next()?;
-        (first.is_ascii_digit() || Self::REMARK_CONTINUATION_CHARS.contains(&first))
-            .then_some(RemarkAmbiguity::LeadingChar(first))
+    /// Whether `text` opens as a symbol or a number does: with an ASCII
+    /// letter, a digit or `_`.
+    fn opens_with_symbol(text: &str) -> bool {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
     }
 
-    /// Formats the diagnostic for `ambiguity`, at `filename:line:col`.
-    fn format_remark_ambiguity(
-        ambiguity: &RemarkAmbiguity,
-        filename: &str,
-        line: usize,
-        col: usize,
-    ) -> String {
-        match ambiguity {
-            RemarkAmbiguity::Abutting => format!(
-                "{filename}:{line}:{col}: syntax error: a remark must be separated from the \
-                 statement by a blank"
-            ),
-            RemarkAmbiguity::LeadingChar(c) => format!(
-                "{filename}:{line}:{col}: syntax error: a remark cannot begin with `{c}` — it \
-                 reads as part of the statement; start a comment with `%`"
-            ),
+    /// Whether `text` opens with words: a letter or a digit of any script, or
+    /// `_`.
+    pub(super) fn opens_with_words(text: &str) -> bool {
+        text.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    }
+
+    /// Whether `text` could begin an operation or an operand: a word, `:`,
+    /// `$`, a quote, `(`, `@` or a `#` number, unary operators aside.
+    fn could_begin_operand(text: &str) -> bool {
+        let operand = text.trim_start_matches(['+', '-', '~', '&']);
+        match operand.strip_prefix('#') {
+            Some(digits) => digits.starts_with(|c: char| c.is_ascii_hexdigit()),
+            None => {
+                Self::opens_with_symbol(operand)
+                    || operand.starts_with([':', '$', '"', '\'', '(', '@'])
+            }
         }
     }
 
     /// Formats "unknown operation: {statement}" for a bare word in the OP
-    /// field, or for a candidate remark with no statement ahead of it:
-    /// `segment`, its `%` comment stripped (raw inside the atomic `remark`
-    /// capture, so the grammar never trims it) and the blanks an indented
-    /// or post-`;` statement carries trimmed off, is the statement the
-    /// reader wrote.
+    /// field, or for text standing where a statement starts: `segment`, up to
+    /// its comment or the next statement and trimmed of blanks, is the
+    /// statement the reader wrote.
     fn unknown_operation_error(segment: &str, filename: &str, line: usize, col: usize) -> String {
-        let statement = segment[..Self::segment_comment_start(segment)].trim();
+        let statement = segment[..Self::first_outside_literals(segment, &['%', ';'])].trim();
         format!("{filename}:{line}:{col}: syntax error: unknown operation: {statement}")
     }
 
-    /// Rule 2: what `EXPR` (rule 1) left behind is a remark unless it is
-    /// mistakable for part of the statement. `has_statement` is false when
-    /// no `Rule::statement` preceded `pair` in its segment; a remark
-    /// presupposes a statement to follow, so an ambiguity there reports an
-    /// unknown operation instead of a remark diagnostic, and `segment_start` bounds that statement
-    /// text to this segment alone -- never a sibling statement's text on
-    /// the same line.
+    /// Checks `pair`, the text past the last statement of a line. It is a
+    /// comment unless it abuts the statement, or unless it stands where a
+    /// statement starts, after a `;` or with no statement ahead, and opens with
+    /// a word or `:`.
     pub(super) fn check_remark(
         &self,
         pair: &pest::iterators::Pair<Rule>,
         source: &str,
-        segment_start: usize,
         has_statement: bool,
     ) -> Result<(), String> {
         let text = pair.as_str();
-        if text.is_empty() {
-            return Ok(());
+        let mut start = pair.as_span().start();
+        let end = pair.as_span().end();
+        if let Some(after) = text.strip_prefix(';') {
+            if !has_statement {
+                return Ok(());
+            }
+            start = end - after.trim_start_matches([' ', '\t', '\r']).len();
+        } else if has_statement {
+            if text.is_empty() || matches!(source.as_bytes()[start - 1], b' ' | b'\t') {
+                return Ok(());
+            }
+            let (line, col) = self.position(pair);
+            return Err(format!(
+                "{}:{line}:{col}: syntax error: a remark must be separated from the \
+                 statement by a blank",
+                self.current_filename
+            ));
         }
-        let (line, col) = self.position(pair);
-        let filename = &self.current_filename;
-        let start = pair.as_span().start();
-        let blank_before = start > 0 && matches!(source.as_bytes()[start - 1], b' ' | b'\t');
+        let statement = &source[start..end];
+        if Self::opens_with_symbol(statement) || statement.starts_with(':') {
+            let (line, col) = self.position_at(source, start);
+            return Err(Self::unknown_operation_error(
+                statement,
+                &self.current_filename,
+                line,
+                col,
+            ));
+        }
+        Ok(())
+    }
 
-        let Some(ambiguity) = Self::remark_ambiguity(text, blank_before) else {
-            return Ok(());
+    /// Checks a label with no operation against `remark`, the text past it when
+    /// no `;` follows the label. That text is a comment when a blank precedes
+    /// it, the line has a label field, the label names no mnemonic or directive
+    /// and the text could begin neither an operation nor an operand.
+    pub(super) fn check_lone_label(
+        &self,
+        label_pair: &pest::iterators::Pair<Rule>,
+        remark: Option<&pest::iterators::Pair<Rule>>,
+        source: &str,
+        segment_start: usize,
+        indented: bool,
+    ) -> Result<(), String> {
+        if let Some(remark) = remark
+            && !remark.as_str().is_empty()
+            && !remark.as_str().starts_with(';')
+        {
+            if !indented && Self::lone_label_takes(label_pair, remark, source) {
+                return Ok(());
+            }
+            return self.diagnose_unrecognized_opcode(remark, source, segment_start);
+        }
+        if let Some(err) = self.bare_reserved_mnemonic_error(label_pair, source, segment_start) {
+            return Err(err);
+        }
+        if indented {
+            return Err(self.indented_bare_label_error(label_pair, source, segment_start));
+        }
+        remark.map_or(Ok(()), |remark| self.check_remark(remark, source, true))
+    }
+
+    /// Whether the label of `label_pair` takes `remark` as its comment.
+    fn lone_label_takes(
+        label_pair: &pest::iterators::Pair<Rule>,
+        remark: &pest::iterators::Pair<Rule>,
+        source: &str,
+    ) -> bool {
+        let name = label_pair
+            .clone()
+            .into_inner()
+            .next()
+            .map_or(label_pair.as_str(), |id| id.as_str());
+        matches!(
+            source.as_bytes()[remark.as_span().start() - 1],
+            b' ' | b'\t'
+        ) && !Self::could_begin_operand(remark.as_str())
+            && (name.contains(':') || Self::recognized_keyword_error(name, 0, name, 0).is_none())
+    }
+
+    /// The last operator of `statement` and the operand it takes.
+    fn last_link(
+        statement: pest::iterators::Pair<Rule>,
+    ) -> Option<(pest::iterators::Pair<Rule>, pest::iterators::Pair<Rule>)> {
+        let mut link = None;
+        let mut node = statement;
+        loop {
+            let mut parts = node.into_inner();
+            let Some(last) = parts.next_back() else {
+                return link;
+            };
+            if let Some(before) = parts.next_back()
+                && matches!(before.as_rule(), Rule::weak_op | Rule::strong_op)
+            {
+                link = Some((before, last.clone()));
+            }
+            node = last;
+        }
+    }
+
+    /// The last operator of `statement`, its operand and the name that operand
+    /// holds, when [`Self::worded_name`] gives one.
+    pub(super) fn last_worded_name(
+        statement: pest::iterators::Pair<Rule>,
+    ) -> Option<[pest::iterators::Pair<Rule>; 3]> {
+        let (operator, operand) = Self::last_link(statement)?;
+        let name = Self::worded_name(&operator, &operand)?;
+        Some([operator, operand, name])
+    }
+
+    /// `statement`, its last child, that child's last child and so on down.
+    fn last_branch(
+        statement: pest::iterators::Pair<Rule>,
+    ) -> impl Iterator<Item = pest::iterators::Pair<Rule>> {
+        std::iter::successors(Some(statement), |pair| {
+            pair.clone().into_inner().next_back()
+        })
+    }
+
+    /// Whether `statement` ends in an expression.
+    fn ends_in_expression(statement: pest::iterators::Pair<Rule>) -> bool {
+        Self::last_branch(statement)
+            .any(|pair| matches!(pair.as_rule(), Rule::expr | Rule::data_expr))
+    }
+
+    /// Whether the operation of `statement` takes an operand it may omit.
+    fn takes_optional_operand(statement: pest::iterators::Pair<Rule>) -> bool {
+        Self::last_branch(statement).any(|pair| {
+            matches!(
+                pair.as_rule(),
+                Rule::inst_trap
+                    | Rule::inst_trip
+                    | Rule::inst_pop
+                    | Rule::inst_resume
+                    | Rule::inst_swym
+                    | Rule::inst_sync
+                    | Rule::greg_directive
+            )
+        })
+    }
+
+    /// The operator that opens `remark` with blanks on both sides, and the text
+    /// past those blanks. The end of the line or a `;` counts as the blank
+    /// after the operator.
+    fn spaced_operator(remark: &str) -> Option<(&str, &str)> {
+        let operator = ["<<", ">>", "+", "-", "|", "^", "*", "/", "&"]
+            .into_iter()
+            .find(|operator| remark.starts_with(operator))?;
+        let rest = &remark[operator.len()..];
+        let operand = rest.trim_start_matches([' ', '\t', '\r']);
+        (operand.len() < rest.len() || operand.is_empty() || operand.starts_with(';'))
+            .then_some((operator, operand))
+    }
+
+    /// The warning, with its line and column, for a name the last operator of
+    /// `statement` takes with words after it.
+    fn name_warning(
+        &self,
+        statement: pest::iterators::Pair<Rule>,
+    ) -> Option<(usize, usize, String)> {
+        let [operator, operand, name] = Self::last_worded_name(statement)?;
+        let (line, col) = self.position(&operator);
+        let quoted = format!("{} {}", operator.as_str(), operand.as_str());
+        let message = if self.is_defined(name.as_str()) {
+            format!("`{quoted}` is read as part of the expression, not a comment")
+        } else {
+            format!(
+                "`{quoted}` is read as a comment: `{}` is not defined",
+                name.as_str()
+            )
         };
+        Some((line, col, message))
+    }
 
-        if !has_statement {
-            let segment = &source[segment_start..pair.as_span().end()];
-            return Err(Self::unknown_operation_error(segment, filename, line, col));
+    /// The warning, with its line and column, for a spaced operator that opens
+    /// `remark` after an expression, or where the operation of `statement`
+    /// could have taken an operand.
+    fn operator_warning(
+        &self,
+        statement: pest::iterators::Pair<Rule>,
+        remark: &pest::iterators::Pair<Rule>,
+    ) -> Option<(usize, usize, String)> {
+        let (operator, operand) = Self::spaced_operator(remark.as_str())?;
+        let after_expression = Self::ends_in_expression(statement.clone());
+        if !after_expression && !Self::takes_optional_operand(statement) {
+            return None;
         }
-        Err(Self::format_remark_ambiguity(
-            &ambiguity, filename, line, col,
-        ))
+        let (line, col) = self.position(remark);
+        let group = operand.trim_start_matches(['+', '-', '~', '$', '&']);
+        let message = if after_expression && group.starts_with('(') {
+            let unary = &operand[..operand.len() - group.len()];
+            format!("`{operator} {unary}(` is read as a comment: the group is not an expression")
+        } else {
+            format!("`{operator}` is read as a comment: no operand follows it")
+        };
+        Some((line, col, message))
+    }
+
+    /// Warns, at the operator, of what rule 5 settles between `statement` and
+    /// `remark`, the text past it: a name an operator takes with words after
+    /// it, or a spaced operator that opens the comment.
+    pub(super) fn warn_about_comment(
+        &mut self,
+        statement: pest::iterators::Pair<Rule>,
+        remark: &pest::iterators::Pair<Rule>,
+    ) {
+        let warning = if Self::opens_with_words(remark.as_str()) {
+            self.name_warning(statement)
+        } else {
+            self.operator_warning(statement, remark)
+        };
+        if let Some((line, col, message)) = warning {
+            self.warn(line, col, message);
+        }
     }
 
     /// A bare label whose statement position holds a word naming no
-    /// instruction or directive -- not an ambiguity test on a remark, but a
-    /// diagnosis of that word: an unclosed group that swallowed a real
-    /// instruction whole, a known mnemonic or directive missing or
-    /// malformed its operand, or, failing both, the statement itself so the
-    /// reader can place the fault. Naming which specific word is at fault
+    /// instruction or directive. The diagnosis of that word is one of: an
+    /// unclosed group that swallowed a real instruction whole, a known
+    /// mnemonic or directive missing or malformed its operand, or, failing
+    /// both, the statement itself so the reader can place the fault. Naming
+    /// which specific word is at fault
     /// is ambiguous in general (a valid label followed by a bad mnemonic
     /// and a bad mnemonic swallowed as a label are the same shape).
-    /// `segment_start` bounds the unclosed-group check to this statement's
-    /// own text, from wherever it began (the line's start, or just past the
-    /// previous `;`) to `pair`'s own end -- never a sibling statement's text
-    /// on the same line.
+    /// `segment_start` is where the label's statement begins; the
+    /// unclosed-group check and the quoted statement run from there to the
+    /// next `;` or to `pair`'s own end -- never into a sibling statement's
+    /// text.
     pub(super) fn diagnose_unrecognized_opcode(
         &self,
         pair: &pest::iterators::Pair<Rule>,
@@ -347,12 +507,14 @@ impl MMixAssembler {
         // function, so a stray `(` in commentary is never mistaken for an
         // unterminated group.
         let segment = &source[segment_start..pair.as_span().end()];
+        let segment = &segment[..Self::first_outside_literals(segment, &[';'])];
         if Self::segment_has_unclosed_paren(segment) {
             return Err(format!(
                 "{filename}:{line}:{col}: syntax error: unterminated group"
             ));
         }
         let remark_start = pair.as_span().start();
+        let text = &text[..Self::first_outside_literals(text, &[';'])];
         if let Some((error, base_offset)) =
             Self::recognized_keyword_error(text, remark_start, segment, segment_start)
         {
@@ -425,9 +587,8 @@ impl MMixAssembler {
     }
 
     /// True when `pair` (a `Rule::statement`) is a bare label with no
-    /// instruction or directive attached -- the one shape whose candidate
-    /// remark `diagnose_unrecognized_opcode` diagnoses rather than reading
-    /// as a remark.
+    /// instruction or directive attached -- the one shape whose following text
+    /// [`Self::check_lone_label`] judges.
     pub(super) fn statement_is_label_only(pair: &pest::iterators::Pair<Rule>) -> bool {
         let mut inner = pair.clone().into_inner();
         matches!(
@@ -529,21 +690,19 @@ impl MMixAssembler {
         Self::unknown_operation_error(segment, &self.current_filename, line, col)
     }
 
-    /// An indented line's lone word, with nothing at all following it, is
-    /// an unknown operation rather than a silently defined label. `{col}`
-    /// is the word itself, since nothing follows it to point at; `{statement}`
-    /// is formed the way the opcode-field diagnosis forms it -- the source
-    /// text from the line's start through `remark_pair`'s end, trimmed --
-    /// since `label_pair`'s own span can carry trailing blanks that a
-    /// following optional token left unconsumed.
+    /// An indented line's lone word, with no words following it, is an
+    /// unknown operation rather than a silently defined label. `{col}` is the
+    /// word itself, since nothing follows it to point at; `{statement}` is
+    /// formed the way the opcode-field diagnosis forms it, trimmed, since
+    /// `label_pair`'s own span can carry trailing blanks that a following
+    /// optional token left unconsumed.
     pub(super) fn indented_bare_label_error(
         &self,
         label_pair: &pest::iterators::Pair<Rule>,
-        remark_pair: &pest::iterators::Pair<Rule>,
         source: &str,
         segment_start: usize,
     ) -> String {
-        let segment = &source[segment_start..remark_pair.as_span().end()];
+        let segment = &source[segment_start..label_pair.as_span().end()];
         let (line, col) = self.position(label_pair);
         Self::unknown_operation_error(segment, &self.current_filename, line, col)
     }
@@ -562,7 +721,6 @@ impl MMixAssembler {
     pub(super) fn bare_reserved_mnemonic_error(
         &self,
         label_pair: &pest::iterators::Pair<Rule>,
-        remark_pair: &pest::iterators::Pair<Rule>,
         source: &str,
         segment_start: usize,
     ) -> Option<String> {
@@ -576,7 +734,7 @@ impl MMixAssembler {
         let filename = &self.current_filename;
         match name.as_str() {
             "SAVE" => {
-                let segment = &source[segment_start..remark_pair.as_span().end()];
+                let segment = &source[segment_start..label_pair.as_span().end()];
                 Some(Self::unknown_operation_error(segment, filename, line, col))
             }
             "UNSAVE" => Some(format!(

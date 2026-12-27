@@ -212,8 +212,9 @@ impl Preprocessor {
     /// Adds `source`, read under `filename`, with every `INCLUDE <file>` line
     /// expanded in its place. A path resolves against the including file's
     /// directory, the first against `base_dir`, and `read` supplies its text.
-    /// An operand runs to the end of the line, or to a `%`, and may be
-    /// quoted.
+    /// A quoted path ends at its closing quote and an unquoted one at the first
+    /// blank or `%`. The rest of the line is a comment, but a `;` after the
+    /// path fails as a file that cannot be read.
     ///
     /// Returns whether the source, or anything it includes, held more than
     /// blanks.
@@ -486,14 +487,12 @@ fn line_count(text: &str) -> usize {
     newlines + usize::from(!text.ends_with('\n'))
 }
 
-/// Whether a line's first character, in column 1, marks it as a comment: the
-/// MMIXAL reference's whole-line comment rule, anything but a letter, digit,
-/// `:`, `_` or a blank.
+/// Whether a line's first nonblank character marks it as a comment: anything
+/// but an ASCII letter, a digit, `:` or `_`.
 fn is_comment(content: &str) -> bool {
-    match content.chars().next() {
-        Some(' ') | Some('\t') | None => false,
-        Some(c) => !(c.is_ascii_alphanumeric() || c == ':' || c == '_'),
-    }
+    content
+        .trim_start_matches([' ', '\t', '\r'])
+        .starts_with(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '_'))
 }
 
 /// The line, column and name a line directive gives, or `None` for any other
@@ -553,32 +552,39 @@ fn write_directive<W: Write>(
     }
 }
 
-/// If `line`, after stripping a trailing `%` comment and trimming whitespace,
-/// is an `INCLUDE` directive matched in upper case only, returns its operand
-/// (unquoted if wrapped in matching double quotes). `;` is not a comment
-/// character here: it lands inside the operand and fails as an unreadable file
-/// naming the whole text, since `INCLUDE` occupies its own line.
+/// The path `line` includes, if its first word is `INCLUDE` in upper case. A
+/// quoted path ends at its closing quote and an unquoted one at the first blank
+/// or `%`; the rest of the line is a comment. An `INCLUDE` line holds one
+/// statement, so a `;` after the path makes the whole operand the path, which
+/// no reader supplies.
 fn include_operand(line: &str) -> Option<String> {
-    let without_comment = match line.find('%') {
-        Some(idx) => &line[..idx],
-        None => line,
-    };
-    let trimmed = without_comment.trim();
-    let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace());
-    let keyword = parts.next()?;
+    let (keyword, operand) = line.trim().split_once(char::is_whitespace)?;
     if keyword != "INCLUDE" {
         return None;
     }
-    let operand = parts.next().unwrap_or("").trim();
-    if operand.is_empty() {
-        return None;
-    }
-    let unquoted = if operand.len() >= 2 && operand.starts_with('"') && operand.ends_with('"') {
-        &operand[1..operand.len() - 1]
-    } else {
-        operand
+    let operand = operand.trim_start();
+    let quoted = operand
+        .strip_prefix('"')
+        .and_then(|quoted| quoted.split_once('"'));
+    let (path, rest) = match quoted {
+        Some(split) => split,
+        None => {
+            let end = operand
+                .find(|c: char| c.is_whitespace() || c == '%')
+                .unwrap_or(operand.len());
+            let (path, rest) = operand.split_at(end);
+            if path.is_empty() {
+                return None;
+            }
+            (path, rest)
+        }
     };
-    Some(unquoted.to_string())
+    let path = if rest.trim_start().starts_with(';') {
+        operand
+    } else {
+        path
+    };
+    Some(path.to_string())
 }
 
 /// Lexically collapse `.`/`..` components without touching the filesystem

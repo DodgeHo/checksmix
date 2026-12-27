@@ -1,3 +1,7 @@
+1.0.0 (unreleased)
+
+* **Breaking: the rest of the line after a statement is a comment.** `SET $1,5 // load five`, `SET $1,5 2 apples`, `Loop // top` and an indented `* note` now assemble. An operator with blanks on both sides continues the expression, so `SET $1,2 + 3` sets 5. Four warnings report how the assembler read a line. A spaced operator takes a defined name with words after it into the expression. A spaced operator opens a comment before an undefined name with words after it, before a `(` that opens no complete expression, and, after an expression or in place of an optional operand, wherever no operand follows it. What breaks: a `;` inside a comment starts no statement, an indented line that opens with `;` is a comment, an indented line or a statement after `;` that opens with `:` and no name is an error, and an `INCLUDE` path that holds a blank needs quotes
+
 0.10.0 (2026-12-26)
 
 * `checksmix preprocess` prints `.mms` source as the assembler reads it, with every `INCLUDE` expanded. The library offers the same through the new `Preprocessor` type and `MMixAssembler::from_preprocessor`

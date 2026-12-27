@@ -4,9 +4,8 @@ use super::*;
 
 // ---- Lexical conformance (C9.2) ------------------------------------
 
-/// One of the three diagnostics a dangling operator's abutting text may
-/// raise -- an unterminated group, a missing blank, or an operator that
-/// opens the remark -- rather than a specific one of them.
+/// Either diagnostic a dangling operator's abutting text may raise -- an
+/// unterminated group or a missing blank -- rather than a specific one.
 fn assert_abutting_text_is_rejected(source: &str) {
     let mut asm = MMixAssembler::new(source, "<test>");
     let err = asm
@@ -15,7 +14,6 @@ fn assert_abutting_text_is_rejected(source: &str) {
         .unwrap_or_else(|| panic!("expected an error for {source:?}, parse succeeded"));
     assert!(
         err.contains("separated from the statement by a blank")
-            || err.contains("a remark cannot begin with")
             || err.contains("unterminated group"),
         "error for {source:?} does not name the remark rule: {err}"
     );
@@ -67,18 +65,6 @@ fn test_empty_statements_between_and_around_semicolons_parse() {
         asm.parse()
             .unwrap_or_else(|e| panic!("failed to parse {source:?}: {e}"));
     }
-}
-
-#[test]
-fn test_indented_leading_semicolon_starts_an_empty_statement_not_a_comment() {
-    // Indentation means the whole-line comment rule doesn't cover this
-    // `;`: it opens an empty first statement, and `SETL` is the second.
-    // Under `;`-as-comment, this line assembled nothing at all.
-    let mut asm = MMixAssembler::new("   ;SETL $1,1", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 1);
-    assert_eq!(asm.instructions[0].1, MMixInstruction::SETL(1, 1));
 }
 
 #[test]
@@ -185,20 +171,6 @@ fn test_remark_after_an_operand_is_ignored() {
 #[test]
 fn test_remark_after_an_empty_operand_list_is_ignored() {
     assert_first_instruction("HALT exit here", MMixInstruction::HALT);
-}
-
-#[test]
-fn test_trailing_operator_after_a_blank_is_rejected_naming_the_rule() {
-    for source in [
-        "SETL $1,2 + 3",
-        "SET $1,2 , 3",
-        "SET $1,2 * 3",
-        "SET $1,2 - 3",
-        "SET $1,$2 $3",
-        "SET $1,2 / 3",
-    ] {
-        assert!(assemble_err(source).contains("a remark cannot begin with"));
-    }
 }
 
 #[test]
@@ -325,18 +297,10 @@ fn test_unknown_operation_statement_keeps_a_percent_inside_a_literal() {
 
 #[test]
 fn test_unclosed_group_check_reaches_a_statement_after_a_valid_one() {
-    // The first statement is fully valid ("Main HALT"), its own
-    // trailing "note)" a balanced-looking but net-closing paren that
-    // ignored commentary never checks; the second, past the `;`,
-    // opens a group it never closes. A whole-line scan sums both
-    // statements' parens together (0 opens, 1 close, then 1 open) to
-    // a NET-BALANCED total and misses the real problem entirely;
-    // scoped to its own statement, the second statement's own text
-    // alone is unclosed and is reported as such, proving both that
-    // `segment_start` correctly advances past a successful first
-    // statement and that the check is genuinely per-statement, not
-    // whole-line.
-    let err = assemble_err("Main HALT note);SET $2,(4+5");
+    // The first statement is fully valid ("Main HALT"); the second, past
+    // the `;`, opens a group it never closes and is reported as such, at
+    // its own column.
+    let err = assemble_err("Main HALT      ;SET $2,(4+5");
     assert!(
         err.contains("<test>:1:21:") && err.contains("unterminated group"),
         "expected an unterminated-group diagnostic at column 21, got: {err}"
@@ -360,7 +324,7 @@ fn test_unclosed_paren_in_ignored_commentary_is_not_an_unterminated_group() {
 fn test_unclosed_group_check_ignores_parens_in_a_string_literal() {
     // A `(` quoted inside a string is data, not a group opener; the
     // unclosed-group check must not count it.
-    let mut asm = MMixAssembler::new("Main SET $1,5 stray;BYTE \"(\"", "<test>");
+    let mut asm = MMixAssembler::new("Main SET $1,5;BYTE \"(\"", "<test>");
     asm.parse()
         .unwrap_or_else(|e| panic!("failed to parse: {e}"));
     assert_eq!(asm.instructions[0].1, MMixInstruction::SETL(1, 5));
@@ -375,15 +339,15 @@ fn test_unclosed_group_check_ignores_parens_in_a_string_literal_reduced() {
     assert_eq!(asm.instructions[0].1, MMixInstruction::BYTE(b'('));
 }
 
-// ---- Comment and ignored-remark map (C9.2) --------------------------
+// ---- Comment and remark map (C9.2) ----------------------------------
 //
-// Three independent mechanisms produce this map: the preprocessor drops a
-// whole-line comment, deciding from column 1 alone whether a line is a
-// label candidate at all; the grammar's `;` separator decides
-// where one statement ends and the next begins; and the remark check
-// decides whether a statement's candidate remark is permitted
-// commentary or a fault. A cell below is named for the mechanism that
-// decides it.
+// Three mechanisms produce this map: the preprocessor drops a line whose
+// first nonblank character is no letter, digit, `:` or `_`; the grammar's `;`
+// separator decides where one statement ends and the next begins; and the
+// remark check reads what follows the last statement as a comment unless it
+// abuts the statement or stands where a statement starts.
+// `tests/line_rules.rs` is the specification. A cell below is named for the
+// mechanism that decides it.
 
 // -- Column 1: every marker discards the line -------------------------
 //
@@ -432,10 +396,7 @@ fn test_at_in_column_one_discards_the_line() {
 }
 
 #[test]
-fn test_semicolon_in_column_one_discards_the_line_as_a_label_rule_not_a_comment_rule() {
-    // `;` opens no comment syntax of its own; it is discarded here only
-    // because it is not a letter, digit, `:` or `_` -- the same reason
-    // `#` and `*` are discarded on this row.
+fn test_semicolon_in_column_one_discards_the_line() {
     let mut asm = MMixAssembler::new(";SETL $1,2abc", "<test>");
     asm.parse()
         .unwrap_or_else(|e| panic!("failed to parse: {e}"));
@@ -460,9 +421,6 @@ fn test_slash_in_column_one_discards_the_line() {
 
 #[test]
 fn test_a_letter_colon_or_underscore_in_column_one_still_opens_a_label() {
-    // The pairing that makes column 1 a label rule rather than a
-    // comment rule: the set that opens a statement here is exactly the
-    // set the comment rule keeps.
     let mut asm = MMixAssembler::new("Main HALT\n:Foo HALT\n_Bar HALT", "<test>");
     asm.parse()
         .unwrap_or_else(|e| panic!("failed to parse: {e}"));
@@ -475,13 +433,9 @@ fn test_a_letter_colon_or_underscore_in_column_one_still_opens_a_label() {
 
 // -- Indented alone: a marker line between two real instructions -----
 //
-// Indentation puts the line past the preprocessor's reach -- it decides
-// from column 1 alone. What happens to the line
-// instead is decided by pest's `COMMENT` for `%`, the grammar's `;`
-// separator, and the remark check for `*`, `/` and no marker. `#`, `!`,
-// `.` and `@` carry a `; SETL $2,2` tail and assert the second
-// statement still assembles -- without the tail these assertions would
-// stay green even if the marker became a true comment character.
+// The preprocessor drops a marker line however far it is indented, its `;`
+// tail included. A line that opens with a word is no marker line, so its
+// text reaches the assembler.
 
 #[test]
 fn test_percent_indented_alone_is_a_comment_the_tailed_statement_is_lost() {
@@ -492,85 +446,14 @@ fn test_percent_indented_alone_is_a_comment_the_tailed_statement_is_lost() {
 }
 
 #[test]
-fn test_hash_indented_alone_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1\n    # note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_bang_indented_alone_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1\n    ! note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_dot_indented_alone_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1\n    . note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_at_indented_alone_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1\n    @ note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_semicolon_indented_alone_opens_an_empty_statement_then_an_unknown_operation() {
-    // The indented `;` opens an empty first statement, per the
-    // grammar's `;` separator, not a comment; the prose after it is
-    // then read as its own statement, a bare word read as a label with
-    // text trailing it.
-    let err = assemble_err("SETL $1,1\n    ; note text\nSETL $3,3");
-    assert!(
-        err.contains("unknown operation: note text"),
-        "expected the prose after the indented `;` to be an unknown \
-             operation, got: {err}"
-    );
-}
-
-#[test]
-fn test_semicolon_indented_alone_lone_word_defines_a_label() {
-    // a lone word after ';' is defined as a label
-    let mut asm = MMixAssembler::new("SETL $1,1\n    ; counter\nSET $2,counter", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.labels.get("counter"), Some(&4));
-    assert_eq!(asm.instructions[1].1, MMixInstruction::SETL(2, 4));
-}
-
-#[test]
-fn test_semicolon_indented_alone_defines_an_is_constant() {
-    let mut asm = MMixAssembler::new("SETL $1,1\n    ; offset IS 8\nSET $2,offset", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions[1].1, MMixInstruction::SETL(2, 8));
-}
-
-#[test]
-fn test_asterisk_indented_alone_is_rejected_as_a_dropped_operator() {
-    // No statement precedes this line's candidate remark, so a failed
-    // remark reports an unknown operation, not a remark diagnostic.
-    assert!(
-        assemble_err("SETL $1,1\n    * note text\nSETL $3,3")
-            .contains("unknown operation: * note text",)
-    );
-}
-
-#[test]
-fn test_slash_indented_alone_is_rejected_as_a_dropped_operator() {
-    assert!(
-        assemble_err("SETL $1,1\n    / note text\nSETL $3,3")
-            .contains("unknown operation: / note text",)
-    );
+fn test_marker_indented_alone_is_a_comment_the_tailed_statement_is_lost() {
+    for marker in ["#", "!", ".", "@"] {
+        let source = format!("SETL $1,1\n    {marker} note; SETL $2,2");
+        let mut asm = MMixAssembler::new(&source, "<test>");
+        asm.parse()
+            .unwrap_or_else(|e| panic!("failed to parse {source:?}: {e}"));
+        assert_eq!(asm.instructions.len(), 1, "for marker {marker:?}");
+    }
 }
 
 #[test]
@@ -600,48 +483,17 @@ fn test_percent_wins_over_a_later_semicolon_dropping_the_second_statement() {
 }
 
 #[test]
-fn test_hash_trailing_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1 # note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
+fn test_marker_trailing_is_a_comment_the_tailed_statement_is_lost() {
+    for marker in ["#", "!", ".", "@"] {
+        let source = format!("SETL $1,1 {marker} note; SETL $2,2");
+        let mut asm = MMixAssembler::new(&source, "<test>");
+        asm.parse()
+            .unwrap_or_else(|e| panic!("failed to parse {source:?}: {e}"));
+        assert_eq!(asm.instructions.len(), 1, "for marker {marker:?}");
+    }
 }
 
-#[test]
-fn test_bang_trailing_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1 ! note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_dot_trailing_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1 . note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_at_trailing_is_ignored_the_tailed_statement_still_assembles() {
-    let mut asm = MMixAssembler::new("SETL $1,1 @ note; SETL $2,2", "<test>");
-    asm.parse()
-        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
-    assert_eq!(asm.instructions.len(), 2);
-}
-
-#[test]
-fn test_asterisk_trailing_is_rejected_as_a_dropped_operator() {
-    assert!(assemble_err("SETL $1,1 * note").contains("a remark cannot begin with"));
-}
-
-#[test]
-fn test_slash_trailing_is_rejected_as_a_dropped_operator() {
-    assert!(assemble_err("SETL $1,1 / note").contains("a remark cannot begin with"));
-}
-
-// -- The three ambiguities that disqualify a remark --------------------
+// -- Text that abuts a statement, and text that follows a blank --------
 
 #[test]
 fn test_abutting_remark_must_be_separated_by_a_blank() {
@@ -649,15 +501,25 @@ fn test_abutting_remark_must_be_separated_by_a_blank() {
 }
 
 #[test]
-fn test_operator_led_remark_errors_for_every_operator_char() {
-    for c in [',', '+', '-', '*', '/', '~', '&', '|', '^', '<', '>', '$'] {
-        assert!(assemble_err(&format!("SETL $1,2 {c} 3")).contains("a remark cannot begin with"));
+fn test_a_spaced_operator_computes_and_any_other_character_opens_a_comment() {
+    for (c, value) in [
+        ("+", 9),
+        ("-", 3),
+        ("*", 18),
+        ("/", 2),
+        ("&", 2),
+        ("|", 7),
+        ("^", 5),
+        ("<<", 48),
+        (">>", 0),
+        (",", 6),
+        ("~", 6),
+        ("<", 6),
+        (">", 6),
+        ("$", 6),
+    ] {
+        assert_first_instruction(&format!("SETL $1,6 {c} 3"), MMixInstruction::SETL(1, value));
     }
-}
-
-#[test]
-fn test_digit_led_remark_errors_as_a_dropped_separator() {
-    assert!(assemble_err("HALT 2 apples").contains("a remark cannot begin with"));
 }
 
 #[test]
@@ -719,7 +581,7 @@ fn test_trailing_semicolon_prose_that_reads_as_an_unknown_operation_is_an_error(
     );
 }
 
-// -- The shield: `#` carries no comment meaning of its own -----------
+// -- `#` after a statement -------------------------------------------
 
 #[test]
 fn test_hash_shield_ignores_arbitrary_trailing_prose() {
@@ -732,14 +594,6 @@ fn test_hash_shield_ignores_arbitrary_trailing_prose() {
 #[test]
 fn test_bare_trailing_hash_assembles_like_no_remark_at_all() {
     assert_first_instruction("SET $1,0 #", MMixInstruction::SETL(1, 0));
-}
-
-#[test]
-fn test_hash_shield_ignores_digit_led_prose_that_would_otherwise_error() {
-    assert_first_instruction("SET $1,0 # 2 apples", MMixInstruction::SETL(1, 0));
-    // Without the shield, a digit-led run is the deliberate exception:
-    // an error, not a warning.
-    assert!(assemble_err("SET $1,0 2 apples").contains("a remark cannot begin with"));
 }
 
 // -- The three remaining pins -----------------------------------------
@@ -776,7 +630,7 @@ fn test_at_is_a_valid_operand_but_bang_and_dot_have_no_grammar_token() {
 // ---- Remark diagnostics: full message, every position row ----
 
 #[test]
-fn test_remark_ambiguity_messages_pin_position_and_text() {
+fn test_abutting_text_messages_pin_position_and_text() {
     assert_eq!(
         assemble_err("SETL $1,2abc"),
         "<test>:1:10: syntax error: a remark must be separated from the statement by a blank"
@@ -785,26 +639,105 @@ fn test_remark_ambiguity_messages_pin_position_and_text() {
         assemble_err("HALT+3"),
         "<test>:1:5: syntax error: a remark must be separated from the statement by a blank"
     );
-    assert_eq!(
-        assemble_err("SETL $1,2 + 3"),
-        "<test>:1:11: syntax error: a remark cannot begin with `+` — it reads as part of \
-             the statement; start a comment with `%`"
+}
+
+#[test]
+fn test_comment_warnings_pin_position_and_text() {
+    let mut asm = MMixAssembler::new(
+        "Base IS 100\nMain SET $1,5 & Base are belong to us\n SET $1,5 & load five\n \
+         SET $1,5 - -(see below)\n BYTE 1 + , 2\n \
+         SET $1,5 - $(see below)",
+        "<test>",
     );
+    asm.parse()
+        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
     assert_eq!(
-        assemble_err("HALT + 3"),
-        "<test>:1:6: syntax error: a remark cannot begin with `+` — it reads as part of \
-             the statement; start a comment with `%`"
+        asm.warnings(),
+        [
+            "<test>:2:15: warning: `& Base` is read as part of the expression, not a comment",
+            "<test>:3:11: warning: `& load` is read as a comment: `load` is not defined",
+            "<test>:4:11: warning: `- -(` is read as a comment: the group is not an expression",
+            "<test>:5:9: warning: `+` is read as a comment: no operand follows it",
+            "<test>:6:11: warning: `- $(` is read as a comment: the group is not an expression",
+        ]
     );
-    assert_eq!(
-        assemble_err("SET $1,2 , 3"),
-        "<test>:1:10: syntax error: a remark cannot begin with `,` — it reads as part of \
-             the statement; start a comment with `%`"
+}
+
+fn no_operand_warning(column: usize, operator: &str) -> String {
+    format!("<test>:1:{column}: warning: `{operator}` is read as a comment: no operand follows it")
+}
+
+fn warnings_of(source: &str) -> Vec<String> {
+    let mut asm = MMixAssembler::new(source, "<test>");
+    asm.parse()
+        .unwrap_or_else(|e| panic!("failed to parse {source:?}: {e}"));
+    asm.warnings().to_vec()
+}
+
+#[test]
+fn test_every_binary_operator_warns_when_no_operand_follows_it() {
+    for operator in ["+", "-", "|", "^", "*", "/", "<<", ">>", "&"] {
+        assert_eq!(
+            warnings_of(&format!("\tSET $1,5 {operator}")),
+            [no_operand_warning(11, operator)]
+        );
+    }
+    for mark in ["%", "//", "~", "$", ",", "<", ">", "="] {
+        let source = format!("\tSET $1,5 {mark}");
+        assert_eq!(warnings_of(&source), Vec::<String>::new(), "{source:?}");
+    }
+}
+
+#[test]
+fn test_an_operation_that_may_omit_its_operand_warns_of_a_spaced_operator() {
+    for operation in ["TRAP", "TRIP", "POP", "RESUME", "SWYM", "SYNC", "x GREG"] {
+        for tail in ["- note", "- (see below)"] {
+            assert_eq!(
+                warnings_of(&format!("{operation} {tail}")),
+                [no_operand_warning(operation.len() + 2, "-")],
+                "{operation} {tail}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_a_spaced_operator_is_quiet_where_no_operand_could_stand() {
+    for source in [
+        "\tHALT - done",
+        "\tPREFIX p - old",
+        "\tBSPEC 1\n\tESPEC - done",
+        "Loop - top",
+        "Loop +",
+        "2H + 3",
+    ] {
+        assert_eq!(warnings_of(source), Vec::<String>::new(), "{source:?}");
+    }
+}
+
+#[test]
+fn test_a_name_is_defined_under_the_active_prefix() {
+    let mut asm = MMixAssembler::new(
+        "PREFIX p:\nx IS 3\n SET $1,5 + x words\nPREFIX :\n SET $1,5 + x words",
+        "<test>",
     );
-    assert_eq!(
-        assemble_err("HALT 2 apples"),
-        "<test>:1:6: syntax error: a remark cannot begin with `2` — it reads as part of \
-             the statement; start a comment with `%`"
-    );
+    asm.parse()
+        .unwrap_or_else(|e| panic!("failed to parse: {e}"));
+    assert_eq!(asm.instructions[0].1, MMixInstruction::SETL(1, 8));
+    assert_eq!(asm.instructions[1].1, MMixInstruction::SETL(1, 5));
+    assert_eq!(asm.warnings().len(), 2);
+}
+
+#[test]
+fn test_a_directive_taking_its_value_early_refuses_a_later_name() {
+    for (directive, operand) in [("LOC", "#100"), ("LOCAL", "$40"), ("BSPEC", "1")] {
+        let source = format!("\t{directive} {operand} - later words\nlater IS 1");
+        let column = directive.len() + operand.len() + 6;
+        assert_eq!(
+            assemble_err(&source),
+            format!("<test>:1:{column}: Undefined symbol: later")
+        );
+    }
 }
 
 #[test]
@@ -816,14 +749,6 @@ fn test_unknown_operation_with_no_statement_ahead_pins_position_and_text() {
     assert_eq!(
         assemble_err("SETL $1,1;9foo"),
         "<test>:1:11: syntax error: unknown operation: 9foo"
-    );
-    assert_eq!(
-        assemble_err("SETL $1,1 ;+3"),
-        "<test>:1:12: syntax error: unknown operation: +3"
-    );
-    assert_eq!(
-        assemble_err("\tSETL $1,1\n    * note"),
-        "<test>:2:5: syntax error: unknown operation: * note"
     );
     assert_eq!(
         assemble_err("  2 apples"),

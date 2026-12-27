@@ -17,6 +17,11 @@ impl MMixAssembler {
         }
     }
 
+    /// Whether the active PREFIX gives `raw` a label or a symbol.
+    pub(super) fn is_defined(&self, raw: &str) -> bool {
+        self.existing_value(&self.qualify_name(raw)).is_some()
+    }
+
     /// The value currently stored under `name`, checking `labels` before
     /// `symbols` -- the order that lets a program's own label win over a
     /// predefined symbol of the same name.

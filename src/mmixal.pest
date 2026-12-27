@@ -41,17 +41,21 @@ constant = { hex_literal | dec_literal | char_literal }
 // groups included: no implicit WHITESPACE/COMMENT ever splices into it,
 // which is what keeps `%` an operator here and a comment opener everywhere
 // else, and compound- (not plain) atomicity is what keeps every level's
-// inner pairs available to the evaluator. A bare expression therefore holds
-// no whitespace of its own and ends at the first character that fails to
-// extend it. A parenthesized group is the one place whitespace is allowed;
-// `group_ws` is its own explicit space rule, never pest's implicit one, so
-// entering a group never reopens a comment.
+// inner pairs available to the evaluator. A bare expression takes blanks only
+// around an operator that has them on both sides, which `%` and `//` never do,
+// and ends at the first character that fails to extend it. Inside a
+// parenthesized group `group_ws` is its own explicit space rule, never pest's
+// implicit one, so entering a group never reopens a comment.
 unary_op = { "+" | "-" | "~" | "$" | "&" }
 strong_op = { "//" | "*" | "/" | "%" | "<<" | ">>" | "&" }
 weak_op = { "+" | "-" | "|" | "^" }
 
-expr = ${ term ~ (weak_op ~ term)* }
-term = { primary ~ (strong_op ~ primary)* }
+blanks = _{ (" " | "\t")+ }
+strong_link = _{ strong_op | blanks ~ !("%" | "//") ~ strong_op ~ blanks }
+weak_link = _{ weak_op | blanks ~ weak_op ~ blanks }
+
+expr = ${ term ~ (weak_link ~ term)* }
+term = { primary ~ (strong_link ~ primary)* }
 primary = {
     unary_op ~ primary | group | at_symbol | local_ref_back | local_ref_fwd | constant | global_id
 }
@@ -102,13 +106,13 @@ prefix_arg = @{ (ASCII_ALPHA | "_" | ":") ~ (ASCII_ALPHANUMERIC | "_" | ":")* }
 // -- the reference defines it as shorthand for a list of character
 // constants, not as a value arithmetic can touch, so `data_expr` serves
 // data lists only and `expr` keeps serving instruction operands.
-data_expr = ${ data_term ~ (weak_op ~ data_term)* }
+data_expr = ${ data_term ~ (weak_link ~ data_term)* }
 // The trailing `string_literal` alternative never matches: `data_primary`
 // already covers a bare string, so the first alternative always succeeds
 // where this one would. It keeps a string-free failure's diagnostic naming
 // `data_term`, not `data_primary`. The evaluators assume a `string_literal`
 // never appears directly in `data_term` position.
-data_term = { (data_primary ~ (strong_op ~ data_primary)*) | string_literal }
+data_term = { (data_primary ~ (strong_link ~ data_primary)*) | string_literal }
 data_primary = {
     unary_op ~ data_primary | data_group | at_symbol | local_ref_back | local_ref_fwd | constant | global_id
   | string_literal
@@ -790,16 +794,14 @@ instruction = {
     inst_trap | inst_halt
 }
 
-// A candidate remark: text past a statement's operand field, up to the next
-// statement separator or end of line. Never itself parsed: `parse_two_pass`
-// inspects its span against the raw source to tell permitted commentary
-// from text mistakable for part of the statement, a distinction a bare rule
-// match can't express.
-remark = @{ (!(NEWLINE | ";") ~ ANY)* }
+// The rest of a line, past its last statement. Never itself parsed:
+// `parse_two_pass` inspects its span against the raw source to tell a comment
+// from a fault.
+remark = @{ (!NEWLINE ~ ANY)* }
 
-// One logical line: `;` separates statements, each followed by whatever
-// candidate remark trails its operand field up to the next `;` or newline.
-line = { statement? ~ remark ~ (";" ~ statement? ~ remark)* }
+// One logical line: a `;` straight after a statement's operands, blanks
+// allowed, starts another statement.
+line = { (statement ~ (";" ~ statement)*)? ~ remark }
 
 // Program is zero or more lines separated by newlines
 // This allows blank lines, comment-only lines, and empty files
