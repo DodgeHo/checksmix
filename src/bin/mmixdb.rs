@@ -1,5 +1,6 @@
 use checksmix::{
-    Command, Debugger, Host, MMixAssembler, StdHost, TrapCode, parse_command, read_source,
+    Command, Debugger, Host, MMixAssembler, Preprocessor, StdHost, TrapCode, parse_command,
+    read_source,
 };
 use clap::Parser;
 use rustyline::DefaultEditor;
@@ -267,31 +268,21 @@ fn print_line(line: &str) {
     }
 }
 
-/// Replicates `run_mms`'s assembly step (`src/bin/checksmix.rs:assemble_sources`):
-/// read each file, resolve INCLUDE directives, assemble the first as the
-/// primary source, add the rest as additional translation units in one
-/// shared symbol space.
+/// Assembles the files as `checksmix run` does: each read with its `INCLUDE`s
+/// expanded, into one shared symbol space.
 fn assemble_sources(filenames: &[String]) -> Result<MMixAssembler, String> {
     let paths: Vec<PathBuf> = filenames.iter().map(PathBuf::from).collect();
-    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut preprocessor = Preprocessor::new();
     for path in &paths {
         let src = read_source(path)
             .map_err(|err| format!("error reading '{}': {}", path.display(), err))?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let units =
-            MMixAssembler::resolve_includes(&src, &path.to_string_lossy(), base, &read_source)?;
-        // A trimmed-away segment (blank space, or an INCLUDE resolving to
-        // nothing) leaves this input with no translation unit at all.
-        if units.is_empty() {
+        let name = path.to_string_lossy();
+        if !preprocessor.add_source_with_includes(src, &name, base, &read_source)? {
             return Err(format!("'{}' contributed no source", path.display()));
         }
-        sources.extend(units);
     }
-    let (first_name, first_src) = &sources[0];
-    let mut asm = MMixAssembler::new(first_src, first_name);
-    for (name, src) in sources.iter().skip(1) {
-        asm.add_source(src, name);
-    }
+    let mut asm = MMixAssembler::from_preprocessor(preprocessor);
     asm.parse()?;
     for warning in asm.warnings() {
         eprintln!("{}", warning);

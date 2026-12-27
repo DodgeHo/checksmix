@@ -1,4 +1,4 @@
-use checksmix::{MMixAssembler, MmoDecoder};
+use checksmix::{MMixAssembler, MmoDecoder, Preprocessor};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,31 +38,26 @@ fn include_directive_resolves_label_from_included_file() {
     let main_path = fixture_path("include_main.mms");
     let main_src = fs::read_to_string(&main_path).expect("read include_main.mms");
 
-    let units = MMixAssembler::resolve_includes(
-        &main_src,
-        main_path.to_str().unwrap(),
-        &fixtures_dir(),
-        &real_reader,
-    )
-    .expect("resolve_includes over real fixtures");
+    let mut source = Preprocessor::new();
+    source
+        .add_source_with_includes(
+            main_src,
+            main_path.to_str().unwrap(),
+            &fixtures_dir(),
+            &real_reader,
+        )
+        .expect("expand includes over real fixtures");
 
+    let mut printed = Vec::new();
+    source.write_to(&mut printed).expect("print the source");
     assert!(
-        units.len() >= 2,
-        "expected the host file split around INCLUDE plus the included unit, got {}",
-        units.len()
-    );
-    assert!(
-        units
-            .iter()
-            .any(|(name, _)| name.contains("include_lib.mms")),
-        "included unit should carry include_lib.mms's own filename"
+        String::from_utf8(printed)
+            .unwrap()
+            .contains("include_lib.mms\""),
+        "included lines should carry include_lib.mms's own filename"
     );
 
-    let (first_name, first_src) = &units[0];
-    let mut asm = MMixAssembler::new(first_src, first_name);
-    for (name, src) in units.iter().skip(1) {
-        asm.add_source(src, name);
-    }
+    let mut asm = MMixAssembler::from_preprocessor(source);
     asm.parse()
         .expect("assemble include_main.mms + include_lib.mms");
 
@@ -88,28 +83,23 @@ fn include_directive_resolves_label_from_included_file() {
 }
 
 /// Per-file diagnostics: a parse error inside an INCLUDE-d file reports
-/// that included file's OWN name, not the including file's -- the property
-/// the translation-unit approach (vs. text-splicing) is supposed to give.
-/// Non-vacuous: if INCLUDE were resolved by splicing text into one unit
-/// tagged with the root's filename, this error would report the root's
-/// name instead, and this test would fail.
+/// that included file's OWN name, not the including file's. Non-vacuous:
+/// if INCLUDE spliced text under the root's filename, this error would
+/// report the root's name instead, and this test would fail.
 #[test]
 fn include_directive_parse_error_names_the_included_file() {
     let root_source = "% header, valid on its own\nINCLUDE include_bad_lib.mms\n";
-    let units = MMixAssembler::resolve_includes(
-        root_source,
-        "include_diag_root.mms",
-        &fixtures_dir(),
-        &real_reader,
-    )
-    .expect("resolve_includes over real fixtures");
+    let mut source = Preprocessor::new();
+    source
+        .add_source_with_includes(
+            root_source,
+            "include_diag_root.mms",
+            &fixtures_dir(),
+            &real_reader,
+        )
+        .expect("expand includes over real fixtures");
 
-    let (first_name, first_src) = &units[0];
-    let mut asm = MMixAssembler::new(first_src, first_name);
-    for (name, src) in units.iter().skip(1) {
-        asm.add_source(src, name);
-    }
-    let err = asm
+    let err = MMixAssembler::from_preprocessor(source)
         .parse()
         .expect_err("malformed included file must fail to parse");
 

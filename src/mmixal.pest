@@ -73,7 +73,7 @@ identifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 label_def = { global_id ~ ":"? }
 
 // String literal for a data directive's value list
-string_literal = @{ "\"" ~ (!"\"" ~ ANY)* ~ "\"" }
+string_literal = @{ "\"" ~ (!("\"" | NEWLINE) ~ ANY)* ~ "\"" }
 
 // Data directives - must be complete words
 directive_byte = @{ "BYTE" ~ word_end }

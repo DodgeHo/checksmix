@@ -120,7 +120,7 @@ impl MMixAssembler {
     /// binding.
     pub(super) fn scan_uses_for_redefinition(&mut self, pair: &pest::iterators::Pair<Rule>) {
         if pair.as_rule() == Rule::global_id {
-            let (line, _) = pair.line_col();
+            let (line, _) = self.position(pair);
             let qualified = self.qualify_name(pair.as_str());
             self.mark_predefined_use(&qualified, line);
             return;

@@ -5,14 +5,20 @@
     clippy::unreachable
 )]
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::mmix::{STACK_SEGMENT_START, TrapCode};
 use pest_derive::Parser;
+use preprocess::Origin;
 
 const DATA_SEGMENT_START: u64 = 0x2000000000000000;
 
 const POOL_SEGMENT_START: u64 = 0x4000000000000000;
+
+/// The bytes of source the assembler parses at once.
+const PIECE_SIZE: usize = 16 * 1024;
 
 #[derive(Parser)]
 #[grammar = "mmixal.pest"]
@@ -588,22 +594,13 @@ impl TryFrom<u8> for Opcode {
     }
 }
 
-/// One input translation unit: its filename, the comment-blanked source the
-/// parser walks, and the original source `source_text` reads from. Blanking
-/// keeps every line, so a blanked line and its original share the same
-/// 1-based number.
-#[derive(Clone)]
-struct SourceUnit {
-    filename: String,
-    preprocessed: String,
-    /// Original source text as the user wrote it.
-    original: String,
-}
-
 pub struct MMixAssembler {
-    /// Input translation units in command-line order.
-    sources: Vec<SourceUnit>,
-    /// Filename of the source currently being walked (set during each pass).
+    /// The source, in command-line order.
+    source: Arc<preprocess::Preprocessor>,
+    piece_size: usize,
+    /// The source position of the line the pass is walking.
+    origin: Origin,
+    /// The file of the line the pass is walking.
     current_filename: String,
     /// Active PREFIX value applied to unqualified identifiers.
     /// Names starting with ':' bypass the prefix.
@@ -636,13 +633,8 @@ pub struct MMixAssembler {
     /// seen by this point in source order. Reset to 0 before pass 2; pass 1
     /// never reads it.
     greg_inits_seen: usize,
-    /// Index into `sources` of the translation unit currently being walked
-    /// (command-line order), set at the start of each unit in both passes.
-    /// Used, rather than `current_filename` alone, to disambiguate two
-    /// inputs that share a filename.
-    current_unit_index: usize,
-    /// Address -> original source location, populated during pass 2.
-    debug_info: BTreeMap<u64, SourceLoc>,
+    /// Address to what pass 2 emits there.
+    debug_info: BTreeMap<u64, Emitted>,
     /// The ten local-label lists, one per digit: each holds every `dH`
     /// occurrence's bound value, in source order, across the whole program.
     /// Built by pass 1; pass 2 reads them and appends nothing.
@@ -683,13 +675,20 @@ pub struct MMixAssembler {
 }
 
 /// The original (user-facing) source location of an assembled instruction:
-/// the file as given on the command line, and the 1-based line in that
-/// file's ORIGINAL (un-preprocessed) text.
+/// the file as given on the command line, or the name an `INCLUDE` or a line
+/// directive gives it, and the 1-based line there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SourceLoc {
     pub file: String,
     pub line: usize,
+}
+
+/// The byte extent of the first item at an address, with the location of the
+/// latest one there.
+struct Emitted {
+    size: u64,
+    loc: SourceLoc,
 }
 
 impl MMixAssembler {
@@ -707,8 +706,16 @@ impl MMixAssembler {
         symbols.insert(name.to_string(), ty);
     }
 
+    /// An assembler for `source`, read under `filename`, as
+    /// [`Preprocessor::add_source`] reads it. No file is opened.
     pub fn new(source: &str, filename: &str) -> Self {
-        let source = Self::strip_byte_order_mark(source);
+        let mut preprocessor = Preprocessor::new();
+        preprocessor.add_source(source, filename);
+        Self::from_preprocessor(preprocessor)
+    }
+
+    /// An assembler for every source `preprocessor` holds, in the order added.
+    pub fn from_preprocessor(preprocessor: Preprocessor) -> Self {
         let mut symbols = HashMap::new();
 
         // Standard MMIXAL predefined symbols
@@ -844,15 +851,11 @@ impl MMixAssembler {
             Self::seed_predefined(&mut symbols, handler_name, SymbolType::Constant(handler));
         }
 
-        let blanked_source = Self::blank_whole_line_comments(source);
-
         Self {
-            sources: vec![SourceUnit {
-                filename: filename.to_string(),
-                preprocessed: blanked_source,
-                original: source.to_string(),
-            }],
-            current_filename: filename.to_string(),
+            current_filename: preprocessor.first_name().to_string(),
+            source: Arc::new(preprocessor),
+            piece_size: PIECE_SIZE,
+            origin: Origin::default(),
             current_prefix: String::new(),
             labels: HashMap::new(),
             predefined_symbols: symbols.clone(),
@@ -865,7 +868,6 @@ impl MMixAssembler {
             next_greg: Self::FIRST_GREG,
             greg_inits: Vec::new(),
             greg_inits_seen: 0,
-            current_unit_index: 0,
             debug_info: BTreeMap::new(),
             local_labels: Default::default(),
             local_occurrence: [0; 10],
@@ -879,17 +881,12 @@ impl MMixAssembler {
         }
     }
 
-    /// Append another translation unit. Files are processed in the order they
-    /// are added; symbols, labels, GREG state, and `current_addr` carry over,
-    /// so the result is identical to assembling the concatenation of inputs.
+    /// Append another source, as [`Preprocessor::add_source`] reads it. Files
+    /// are processed in the order they are added; symbols, labels, GREG state,
+    /// and `current_addr` carry over, so the result is identical to assembling
+    /// the concatenation of inputs.
     pub fn add_source(&mut self, source: &str, filename: &str) {
-        let source = Self::strip_byte_order_mark(source);
-        let blanked_source = Self::blank_whole_line_comments(source);
-        self.sources.push(SourceUnit {
-            filename: filename.to_string(),
-            preprocessed: blanked_source,
-            original: source.to_string(),
-        });
+        Arc::make_mut(&mut self.source).add_source(source, filename);
     }
 
     /// Every warning the last `parse()` raised, in source order.
@@ -935,42 +932,44 @@ impl MMixAssembler {
     /// end of a run maps to nothing -- the gap between the text and data
     /// segments stays unmapped.
     pub fn source_loc(&self, addr: u64) -> Option<&SourceLoc> {
-        let (&start, loc) = self.debug_info.range(..=addr).next_back()?;
-        (addr - start < self.emitted_size(start)?).then_some(loc)
+        let (&start, emitted) = self.debug_info.range(..=addr).next_back()?;
+        (addr - start < emitted.size).then_some(&emitted.loc)
     }
 
-    /// The byte extent of the item emitted at `addr`, or `None` if no item
-    /// starts there.
-    fn emitted_size(&self, addr: u64) -> Option<u64> {
-        self.instructions
-            .iter()
-            .find(|(at, _)| *at == addr)
-            .map(|(_, inst)| Self::instruction_size(inst))
+    /// Records an item of `size` bytes at `addr`, from line `line` of the
+    /// current file.
+    fn record_debug_info(&mut self, addr: u64, line: usize, size: u64) {
+        let file = self.current_filename.clone();
+        let loc = SourceLoc { file, line };
+        match self.debug_info.entry(addr) {
+            Entry::Occupied(mut emitted) => emitted.get_mut().loc = loc,
+            Entry::Vacant(slot) => {
+                slot.insert(Emitted { size, loc });
+            }
+        }
     }
 
     /// The lowest instruction address whose source location is `(file,
     /// line)`, or `None` if that line produced no code. Exact-line only.
     ///
-    /// If `file` was passed as more than one translation unit (a duplicate
-    /// input filename), this still matches by string equality against
-    /// whichever unit(s) produced code at that line -- a documented,
-    /// deterministic limitation for the pathological duplicate-filename
-    /// case; the address returned is always the lowest that matches.
+    /// If `file` was passed more than once (a duplicate input filename), this
+    /// still matches by string equality against whichever source(s) produced
+    /// code at that line -- a documented, deterministic limitation for the
+    /// pathological duplicate-filename case; the address returned is always
+    /// the lowest that matches.
     pub fn addr_for_line(&self, file: &str, line: usize) -> Option<u64> {
         self.debug_info
             .iter()
-            .find(|(_, loc)| loc.file == file && loc.line == line)
+            .find(|(_, emitted)| emitted.loc.file == file && emitted.loc.line == line)
             .map(|(&addr, _)| addr)
     }
 
-    /// The original (un-preprocessed) text of `file`'s 1-based `line`,
-    /// without the trailing newline, or `None` past end-of-file or for an
-    /// unknown file. If `file` was passed more than once, resolves to the
-    /// FIRST translation unit with that name in command-line order.
+    /// The text of `file`'s 1-based `line`, without the trailing newline: a
+    /// line that a directive placed there, else the line the file holds,
+    /// comments included. `None` past end-of-file or for an unknown file. If
+    /// two sources share a name, the first wins.
     pub fn source_text(&self, file: &str, line: usize) -> Option<&str> {
-        let unit = self.sources.iter().find(|u| u.filename == file)?;
-        let index = line.checked_sub(1)?;
-        unit.original.lines().nth(index)
+        self.source.source_text(file, line)
     }
 }
 
@@ -986,6 +985,7 @@ mod symbols;
 mod tree;
 
 pub use instructions::MMixInstruction;
+pub use preprocess::Preprocessor;
 
 #[cfg(test)]
 #[allow(

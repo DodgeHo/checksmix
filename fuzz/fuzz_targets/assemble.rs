@@ -2,6 +2,7 @@
 
 use checksmix::MMixAssembler;
 use checksmix::MmoDecoder;
+use checksmix::Preprocessor;
 use libfuzzer_sys::fuzz_target;
 
 /// Nesting depth past which an input only probes the machine's stack.
@@ -21,15 +22,40 @@ fn nested_too_deep(text: &str) -> bool {
     })
 }
 
-fn assemble(text: &str) {
-    let mut assembler = MMixAssembler::new(text, "fuzz.mms");
-    if assembler.parse().is_err() {
+/// The object bytes and warnings, or the error.
+type Outcome = Result<(Vec<u8>, Vec<String>), String>;
+
+fn outcome(mut assembler: MMixAssembler) -> Outcome {
+    assembler.parse()?;
+    Ok((
+        assembler.generate_object_code(),
+        assembler.warnings().to_vec(),
+    ))
+}
+
+/// Asserts that the preprocessed form of `text` assembles as `original` did.
+/// Source that `write_to` refuses has no preprocessed form.
+fn round_trip(text: &str, original: &Outcome) {
+    let mut preprocessor = Preprocessor::new();
+    preprocessor.add_source(text, "fuzz.mms");
+    let mut printed = Vec::new();
+    if preprocessor.write_to(&mut printed).is_err() {
         return;
     }
+    let printed = String::from_utf8(printed).expect("UTF-8 source prints as UTF-8");
+    let reread = outcome(MMixAssembler::new(&printed, "printed.mms"));
+    assert_eq!(original, &reread, "preprocessed source: {printed:?}");
+}
+
+fn assemble(text: &str) {
+    let original = outcome(MMixAssembler::new(text, "fuzz.mms"));
+    round_trip(text, &original);
+    let Ok((object, _)) = original else {
+        return;
+    };
 
     // Generator and decoder must agree: a decode error on code this
     // release's own generator just emitted is a finding.
-    let object = assembler.generate_object_code();
     let decoder = MmoDecoder::new(object);
     if let Err(err) = decoder.decode(|_, _| {}) {
         panic!("generated object code failed to decode: {err}");

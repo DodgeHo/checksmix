@@ -13,6 +13,11 @@ checksmix \- run MMIX assembly or object files
 .B checksmix check
 .I FILE.mms...
 .br
+.B checksmix preprocess
+.RI [ \-o
+.IR OUT ]
+.I FILE.mms...
+.br
 .B checksmix build
 .RI [ \-o
 .IR OUT.mmo ]
@@ -44,6 +49,23 @@ Parse and encode one or more
 .B .mms
 source files; prints any assembler warning to standard error and still
 exits 0, with error messages and exit 1 on failure.
+.TP
+.B preprocess [\-\-output OUT] FILE.mms...
+Print one or more
+.B .mms
+source files as the assembler reads them, with every
+.B INCLUDE
+expanded and comment lines removed, to standard output or to the file
+.B \-o
+names. A line directive,
+.B "# 13 \(dqfoo.mms\(dq"
+or
+.BR "# 13:5 \(dqfoo.mms\(dq" ,
+gives the file, line and column of the line after it, and the assembler
+reads one in any source. The output therefore assembles to the same object
+code, and reports the same positions, as the files it came from.
+.B preprocess
+assembles nothing, so it passes a syntax error through.
 .TP
 .B build [--output OUT.mmo] FILE.mms...
 Assemble one or more
@@ -133,6 +155,16 @@ Check syntax of assembly source files without executing:
 .RS
 .nf
 checksmix check examples/hello_world.mms
+.fi
+.RE
+.PP
+Write the source the assembler reads, with every
+.B INCLUDE
+expanded, to one file:
+.PP
+.RS
+.nf
+checksmix preprocess main.mms lib.mms -o /tmp/combined.mms
 .fi
 .RE
 .PP

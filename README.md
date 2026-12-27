@@ -28,7 +28,8 @@ cargo build --release          # binaries land in target/release/
 ## Usage
 
 - `checksmix` runs `.mms` source or a `.mmo` object file.
-  `checksmix check` assembles without running; `checksmix build` writes a `.mmo`.
+  `checksmix check` assembles without running; `checksmix build` writes a `.mmo`;
+  `checksmix preprocess` prints `.mms` source with every `INCLUDE` expanded.
 - `mmixasm` assembles `.mms` to a `.mmo` file beside the source.
 - `mmixdb` steps through `.mms` source with breakpoints, register and memory
   inspection, and Emacs GUD support.

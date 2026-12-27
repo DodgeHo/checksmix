@@ -377,9 +377,9 @@ fn test_unclosed_group_check_ignores_parens_in_a_string_literal_reduced() {
 
 // ---- Comment and ignored-remark map (C9.2) --------------------------
 //
-// Three independent mechanisms produce this map:
-// `blank_whole_line_comments` decides, from column 1 alone, whether a
-// line is a label candidate at all; the grammar's `;` separator decides
+// Three independent mechanisms produce this map: the preprocessor drops a
+// whole-line comment, deciding from column 1 alone whether a line is a
+// label candidate at all; the grammar's `;` separator decides
 // where one statement ends and the next begins; and the remark check
 // decides whether a statement's candidate remark is permitted
 // commentary or a fault. A cell below is named for the mechanism that
@@ -475,8 +475,8 @@ fn test_a_letter_colon_or_underscore_in_column_one_still_opens_a_label() {
 
 // -- Indented alone: a marker line between two real instructions -----
 //
-// Indentation puts the line past `blank_whole_line_comments`'s reach --
-// that mechanism decides from column 1 alone. What happens to the line
+// Indentation puts the line past the preprocessor's reach -- it decides
+// from column 1 alone. What happens to the line
 // instead is decided by pest's `COMMENT` for `%`, the grammar's `;`
 // separator, and the remark check for `*`, `/` and no marker. `#`, `!`,
 // `.` and `@` carry a `; SETL $2,2` tail and assert the second
@@ -912,13 +912,14 @@ fn test_include_cycle_names_the_including_files_own_include_line() {
         ("a.mms", "INCLUDE b.mms\n"),
         ("b.mms", "  INCLUDE a.mms\n"),
     ]);
-    let err = MMixAssembler::resolve_includes(
-        "INCLUDE a.mms\n",
-        "driver.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap_err();
+    let err = Preprocessor::new()
+        .add_source_with_includes(
+            "INCLUDE a.mms\n",
+            "driver.mms",
+            std::path::Path::new(""),
+            &reader,
+        )
+        .unwrap_err();
     assert_eq!(
         err,
         "b.mms:1:3: include cycle detected: a.mms -> b.mms -> a.mms"
@@ -928,13 +929,14 @@ fn test_include_cycle_names_the_including_files_own_include_line() {
 #[test]
 fn test_include_unreadable_file_names_the_including_files_own_include_line() {
     let reader = fixture_reader(vec![]);
-    let err = MMixAssembler::resolve_includes(
-        "\n\tINCLUDE missing.mms\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap_err();
+    let err = Preprocessor::new()
+        .add_source_with_includes(
+            "\n\tINCLUDE missing.mms\n",
+            "root.mms",
+            std::path::Path::new(""),
+            &reader,
+        )
+        .unwrap_err();
     assert_eq!(
         err,
         "root.mms:2:2: cannot read included file 'missing.mms': no such fixture file"

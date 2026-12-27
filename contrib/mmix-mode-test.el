@@ -67,7 +67,7 @@ INCLUDE is a preprocessor stage outside the grammar."
   "The mode's predefined symbols are exactly those the assembler seeds."
   (let* ((source (mmix-test--file-string "src/mmixal.rs"))
          (beg (string-search "pub fn new(source: &str" source))
-         (end (string-search "Self::blank_whole_line_comments(" source beg)))
+         (end (string-search "current_filename:" source beg)))
     (should (and beg end))
     (should
      (equal (mmix-test--matches "\"\\([A-Za-z_]+\\)\""

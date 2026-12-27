@@ -1,6 +1,6 @@
 use checksmix::{
-    Host, MMix, MMixAssembler, MmoDecoder, StdHost, Stop, TrapCode, ValueFormat, entry_point,
-    read_source, start_program, write_image,
+    Host, MMix, MMixAssembler, MmoDecoder, Preprocessor, StdHost, Stop, TrapCode, ValueFormat,
+    entry_point, read_source, start_program, write_image,
 };
 use clap::{Parser, Subcommand};
 use std::fs;
@@ -136,6 +136,16 @@ enum Command {
         #[arg(required = true, num_args = 1.., value_name = "FILE.mms")]
         files: Vec<PathBuf>,
     },
+    /// Print .mms source(s) as the assembler reads them, with INCLUDE
+    /// expanded and a line directive wherever the position changes
+    Preprocess {
+        /// Output file (default: standard output)
+        #[arg(short = 'o', long, value_name = "OUT")]
+        output: Option<PathBuf>,
+        /// MMIX assembly source file(s)
+        #[arg(required = true, num_args = 1.., value_name = "FILE.mms")]
+        files: Vec<PathBuf>,
+    },
     /// Assemble one or more .mms sources into a .mmo object file
     Build {
         /// Output .mmo file (default: first input's path with .mmo
@@ -166,6 +176,7 @@ fn main() {
             dispatch_run(&program_files, vfmt, max_steps);
         }
         Some(Command::Check { files }) => cmd_check(&files),
+        Some(Command::Preprocess { output, files }) => cmd_preprocess(&files, output.as_deref()),
         Some(Command::Build { output, files }) => cmd_build(&files, output.as_deref()),
         None => {
             let vfmt = if cli.unsigned {
@@ -222,31 +233,49 @@ fn dispatch_run(
     }
 }
 
-fn assemble_sources(paths: &[PathBuf]) -> Result<MMixAssembler, String> {
-    let mut sources: Vec<(String, String)> = Vec::new();
+fn read_sources(paths: &[PathBuf]) -> Result<Preprocessor, String> {
+    let mut preprocessor = Preprocessor::new();
     for path in paths {
         let src = read_source(path)
             .map_err(|err| format!("error reading '{}': {}", path.display(), err))?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let units =
-            MMixAssembler::resolve_includes(&src, &path.to_string_lossy(), base, &read_source)?;
-        // A trimmed-away segment (blank space, or an INCLUDE resolving to
-        // nothing) leaves this input with no translation unit at all.
-        if units.is_empty() {
+        let name = path.to_string_lossy();
+        if !preprocessor.add_source_with_includes(src, &name, base, &read_source)? {
             return Err(format!("'{}' contributed no source", path.display()));
         }
-        sources.extend(units);
     }
-    let (first_name, first_src) = &sources[0];
-    let mut asm = MMixAssembler::new(first_src, first_name);
-    for (name, src) in sources.iter().skip(1) {
-        asm.add_source(src, name);
-    }
+    Ok(preprocessor)
+}
+
+fn assemble_sources(paths: &[PathBuf]) -> Result<MMixAssembler, String> {
+    let mut asm = MMixAssembler::from_preprocessor(read_sources(paths)?);
     asm.parse()?;
     for warning in asm.warnings() {
         eprintln!("{}", warning);
     }
     Ok(asm)
+}
+
+fn cmd_preprocess(files: &[PathBuf], output: Option<&Path>) {
+    let source = read_sources(files).unwrap_or_else(|e| {
+        eprintln!("{}", e);
+        process::exit(1);
+    });
+    let Some(out_path) = output else {
+        if let Err(err) = source.write_to(io::stdout().lock()) {
+            stdout_failed(&err);
+        }
+        return;
+    };
+    let mut text = Vec::new();
+    source.write_to(&mut text).unwrap_or_else(|err| {
+        eprintln!("{}", err);
+        process::exit(1);
+    });
+    fs::write(out_path, &text).unwrap_or_else(|err| {
+        eprintln!("error writing '{}': {}", out_path.display(), err);
+        process::exit(1);
+    });
 }
 
 fn cmd_check(files: &[PathBuf]) {
@@ -433,6 +462,26 @@ mod tests {
                 assert_eq!(program_files, vec!["a.mms", "b.mms"]);
             }
             _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn preprocess_subcommand_parses_output_and_files() {
+        let cli = Cli::try_parse_from([
+            "checksmix",
+            "preprocess",
+            "--output",
+            "out.mms",
+            "a.mms",
+            "b.mms",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Preprocess { output, files }) => {
+                assert_eq!(output, Some(PathBuf::from("out.mms")));
+                assert_eq!(files, vec![PathBuf::from("a.mms"), PathBuf::from("b.mms")]);
+            }
+            _ => panic!("expected Preprocess"),
         }
     }
 

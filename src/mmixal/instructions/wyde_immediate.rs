@@ -30,7 +30,7 @@ impl MMixAssembler {
         dest: u8,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let text = pair.as_str().trim();
 
         match self.eval_expr(pair)? {

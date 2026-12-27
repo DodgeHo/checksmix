@@ -19,6 +19,12 @@ enum RemarkAmbiguity {
 }
 
 impl MMixAssembler {
+    /// The line and column in the source of `pair`, a node of the line being
+    /// walked.
+    pub(super) fn position(&self, pair: &pest::iterators::Pair<Rule>) -> (usize, usize) {
+        self.origin.position(pair.line_col())
+    }
+
     /// Prefix a statement's error with its own `{file}:{line}:{col}: ` when
     /// it names no location of its own. Every reachable error already names
     /// its own precise column before reaching here; only a grammar-invariant
@@ -32,15 +38,14 @@ impl MMixAssembler {
         }
     }
 
-    /// Format Pest parse errors in a user-friendly way. Pest reports a line
-    /// in the comment-blanked text, which is also the line the user wrote it
-    /// on. `source` is the comment-blanked text the failed parse walked: an
-    /// unterminated group reports as pest expecting more operator content
-    /// (`weak_op`/`strong_op`/`group_ws`), never a missing `)`, so naming it
-    /// takes a look at the source line rather than at pest's own positives.
+    /// Format Pest parse errors in a user-friendly way. `source` is the piece
+    /// the failed parse walked: an unterminated group reports as pest
+    /// expecting more operator content (`weak_op`/`strong_op`/`group_ws`),
+    /// never a missing `)`, so naming it takes a look at the source line
+    /// rather than at pest's own positives.
     pub(super) fn format_parse_error(
+        &self,
         error: &pest::error::Error<Rule>,
-        filename: &str,
         source: &str,
     ) -> String {
         use pest::error::LineColLocation;
@@ -50,10 +55,15 @@ impl MMixAssembler {
             LineColLocation::Span((l, c), _) => (l, c),
         };
 
-        if let pest::error::ErrorVariant::ParsingError { positives, .. } = &error.variant
-            && Self::expects_more_group_content(positives)
-            && Self::line_has_unclosed_paren(source, line)
-        {
+        let unterminated = matches!(
+            &error.variant,
+            pest::error::ErrorVariant::ParsingError { positives, .. }
+                if Self::expects_more_group_content(positives)
+        ) && Self::line_has_unclosed_paren(source, line);
+        let (line, col) = self.origin.position((line, col));
+        let filename = &self.current_filename;
+
+        if unterminated {
             return format!(
                 "{}:{}:{}: syntax error: unterminated group",
                 filename, line, col
@@ -115,8 +125,8 @@ impl MMixAssembler {
     /// `base_offset` is where that substring began in `source`; pest's own
     /// `error` reports a position relative to the substring, not `source`.
     fn format_reparse_error(
+        &self,
         error: &pest::error::Error<Rule>,
-        filename: &str,
         source: &str,
         base_offset: usize,
     ) -> String {
@@ -124,9 +134,11 @@ impl MMixAssembler {
             pest::error::InputLocation::Pos(p) => p,
             pest::error::InputLocation::Span((s, _)) => s,
         };
-        let (line, col) = pest::Position::new(source, base_offset + sub_pos)
+        let at = pest::Position::new(source, base_offset + sub_pos)
             .map(|p| p.line_col())
             .unwrap_or((1, 1));
+        let (line, col) = self.origin.position(at);
+        let filename = &self.current_filename;
         let expected_msg = Self::describe_expected(&error.variant);
         format!("{filename}:{line}:{col}: syntax error: expected {expected_msg}")
     }
@@ -274,9 +286,9 @@ impl MMixAssembler {
     /// text to this segment alone -- never a sibling statement's text on
     /// the same line.
     pub(super) fn check_remark(
+        &self,
         pair: &pest::iterators::Pair<Rule>,
         source: &str,
-        filename: &str,
         segment_start: usize,
         has_statement: bool,
     ) -> Result<(), String> {
@@ -284,7 +296,8 @@ impl MMixAssembler {
         if text.is_empty() {
             return Ok(());
         }
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(pair);
+        let filename = &self.current_filename;
         let start = pair.as_span().start();
         let blank_before = start > 0 && matches!(source.as_bytes()[start - 1], b' ' | b'\t');
 
@@ -314,16 +327,17 @@ impl MMixAssembler {
     /// previous `;`) to `pair`'s own end -- never a sibling statement's text
     /// on the same line.
     pub(super) fn diagnose_unrecognized_opcode(
+        &self,
         pair: &pest::iterators::Pair<Rule>,
         source: &str,
-        filename: &str,
         segment_start: usize,
     ) -> Result<(), String> {
         let text = pair.as_str();
         if text.is_empty() {
             return Ok(());
         }
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(pair);
+        let filename = &self.current_filename;
 
         // An unclosed group makes every instruction alternative fail deep
         // inside its operand, so `statement` falls back to reading the
@@ -342,12 +356,7 @@ impl MMixAssembler {
         if let Some((error, base_offset)) =
             Self::recognized_keyword_error(text, remark_start, segment, segment_start)
         {
-            return Err(Self::format_reparse_error(
-                &error,
-                filename,
-                source,
-                base_offset,
-            ));
+            return Err(self.format_reparse_error(&error, source, base_offset));
         }
         Err(Self::unknown_operation_error(segment, filename, line, col))
     }
@@ -507,17 +516,17 @@ impl MMixAssembler {
     /// keyword -- matching where the same diagnostic already lands for a
     /// bare word followed by trailing text.
     pub(super) fn indented_label_statement_error(
+        &self,
         stmt_pair: &pest::iterators::Pair<Rule>,
         label_pair: &pest::iterators::Pair<Rule>,
         source: &str,
-        filename: &str,
         segment_start: usize,
     ) -> String {
         let segment = &source[segment_start..stmt_pair.as_span().end()];
         let (line, col) = Self::statement_after_label(stmt_pair)
-            .map(|p| p.line_col())
-            .unwrap_or_else(|| label_pair.line_col());
-        Self::unknown_operation_error(segment, filename, line, col)
+            .map(|p| self.position(&p))
+            .unwrap_or_else(|| self.position(label_pair));
+        Self::unknown_operation_error(segment, &self.current_filename, line, col)
     }
 
     /// An indented line's lone word, with nothing at all following it, is
@@ -528,15 +537,15 @@ impl MMixAssembler {
     /// since `label_pair`'s own span can carry trailing blanks that a
     /// following optional token left unconsumed.
     pub(super) fn indented_bare_label_error(
+        &self,
         label_pair: &pest::iterators::Pair<Rule>,
         remark_pair: &pest::iterators::Pair<Rule>,
         source: &str,
-        filename: &str,
         segment_start: usize,
     ) -> String {
         let segment = &source[segment_start..remark_pair.as_span().end()];
-        let (line, col) = label_pair.line_col();
-        Self::unknown_operation_error(segment, filename, line, col)
+        let (line, col) = self.position(label_pair);
+        Self::unknown_operation_error(segment, &self.current_filename, line, col)
     }
 
     /// `SAVE` and `UNSAVE` are the two of the seven bare mnemonics the
@@ -551,10 +560,10 @@ impl MMixAssembler {
     /// as `indented_bare_label_error` forms it -- so a trailing colon
     /// shows; `UNSAVE`'s does not name the word at all.
     pub(super) fn bare_reserved_mnemonic_error(
+        &self,
         label_pair: &pest::iterators::Pair<Rule>,
         remark_pair: &pest::iterators::Pair<Rule>,
         source: &str,
-        filename: &str,
         segment_start: usize,
     ) -> Option<String> {
         let name = label_pair
@@ -563,7 +572,8 @@ impl MMixAssembler {
             .next()
             .map(|p| p.as_str().to_string())
             .unwrap_or_default();
-        let (line, col) = label_pair.line_col();
+        let (line, col) = self.position(label_pair);
+        let filename = &self.current_filename;
         match name.as_str() {
             "SAVE" => {
                 let segment = &source[segment_start..remark_pair.as_span().end()];

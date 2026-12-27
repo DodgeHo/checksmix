@@ -291,6 +291,8 @@ reg_max="$255"
 special_reg_max="31"
 special_reg_over="32"
 
+line_directive="\x0a# 2:3 \"a.mms\"\x0a"
+
 # The harness's skip depth, on both sides.
 nesting_max="256"
 nesting_over="257"

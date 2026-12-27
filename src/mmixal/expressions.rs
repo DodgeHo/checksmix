@@ -111,7 +111,7 @@ impl MMixAssembler {
                 let mut parts = Children::of(pair);
                 let mut acc = self.eval_expr(parts.required()?)?;
                 while let Some(op) = parts.next() {
-                    let (line, col) = op.line_col();
+                    let (line, col) = self.position(&op);
                     let rhs = self.eval_expr(parts.required()?)?;
                     acc = self.apply_weak(op.as_str(), acc, rhs, line, col)?;
                 }
@@ -121,14 +121,14 @@ impl MMixAssembler {
                 let mut parts = Children::of(pair);
                 let mut acc = self.eval_expr(parts.required()?)?;
                 while let Some(op) = parts.next() {
-                    let (line, col) = op.line_col();
+                    let (line, col) = self.position(&op);
                     let rhs = self.eval_expr(parts.required()?)?;
                     acc = self.apply_strong(op.as_str(), acc, rhs, line, col)?;
                 }
                 Ok(acc)
             }
             Rule::primary | Rule::group_primary | Rule::data_group_primary => {
-                let (line, col) = pair.line_col();
+                let (line, col) = self.position(&pair);
                 let mut parts = Children::of(pair);
                 let first = parts.required()?;
                 if first.as_rule() == Rule::unary_op {
@@ -143,13 +143,13 @@ impl MMixAssembler {
             // group always needs a single value.
             Rule::string_literal => self.eval_group_string(pair),
             Rule::at_symbol => {
-                let (line, col) = pair.line_col();
+                let (line, col) = self.position(&pair);
                 self.require_valid((line, col))?;
                 Ok(ExprValue::Pure(self.current_addr))
             }
             Rule::constant => self.eval_literal(Children::of(pair).required()?),
             Rule::global_id => {
-                let (line, col) = pair.line_col();
+                let (line, col) = self.position(&pair);
                 let text = pair.as_str();
                 let qualified = self.qualify_name(text);
                 // Labels before symbols: a program's own label wins over a
@@ -175,12 +175,12 @@ impl MMixAssembler {
                 Ok(self.resolve_local_back(digit))
             }
             Rule::local_ref_fwd => {
-                let (line, col) = pair.line_col();
+                let (line, col) = self.position(&pair);
                 let digit = Self::local_digit(pair.as_str());
                 self.resolve_local_fwd(digit, line, col)
             }
             other => {
-                let (line, col) = pair.line_col();
+                let (line, col) = self.position(&pair);
                 Err(format!(
                     "{}:{}:{}: Expected expression, got: {:?}",
                     self.current_filename, line, col, other
@@ -194,7 +194,7 @@ impl MMixAssembler {
     /// characters it holds. `eval_data_primary_atoms` is the path for a
     /// string outside a group, where it may expand to more than one item.
     fn eval_group_string(&self, pair: pest::iterators::Pair<Rule>) -> Result<ExprValue, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let (first, rest) = self.decode_data_string_literal(&pair)?;
         if rest.is_empty() {
             return Ok(ExprValue::Pure(first as u64));
@@ -258,7 +258,7 @@ impl MMixAssembler {
         &self,
         string_pair: &pest::iterators::Pair<Rule>,
     ) -> Result<(u32, Vec<u32>), String> {
-        let (line, col) = string_pair.line_col();
+        let (line, col) = self.position(string_pair);
         let text = string_pair.as_str();
         let mut values = Self::decode_char_values(&text[1..text.len() - 1]).into_iter();
         let first = values.next().ok_or_else(|| {
@@ -307,7 +307,7 @@ impl MMixAssembler {
                 .ok_or_else(|| "a fold operand list is never empty".to_string())?,
         )?;
         while let Some(op) = parts.next() {
-            let (line, col) = op.line_col();
+            let (line, col) = self.position(&op);
             let rhs = child(
                 self,
                 parts
@@ -343,7 +343,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<DataAtoms, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = pair.into_inner();
         let first = parts
             .next()
@@ -367,7 +367,7 @@ impl MMixAssembler {
 
     /// Evaluate a leaf numeric literal: hex, decimal or char.
     fn eval_literal(&self, pair: pest::iterators::Pair<Rule>) -> Result<ExprValue, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let text = pair.as_str();
 
         let value = match pair.as_rule() {

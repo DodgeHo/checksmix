@@ -1,109 +1,130 @@
-//! Tests for INCLUDE resolution.
+//! Tests for the [`Preprocessor`]: `INCLUDE`, line directives, dropped lines,
+//! the printed form and the pieces the assembler parses.
 
 use super::*;
+use std::io;
+use std::path::Path;
 
-// --- resolve_includes (INCLUDE directive) ---
-
-#[test]
-fn resolve_includes_single_include_inserts_a_unit() {
-    let reader = fixture_reader(vec![("lib.mms", "OCTA 1\n")]);
-    let units = MMixAssembler::resolve_includes(
-        "INCLUDE lib.mms\nOCTA 2\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap();
-
-    assert_eq!(units.len(), 2);
-    assert_eq!(units[0].0, "lib.mms");
-    assert!(units[0].1.contains("OCTA 1"));
-    assert_eq!(units[1].0, "root.mms");
-    assert!(units[1].1.contains("OCTA 2"));
+/// `root`, read as `name`, with every `INCLUDE` expanded from `files`.
+fn expanded(name: &str, root: &str, files: Vec<(&str, &str)>) -> Preprocessor {
+    let mut source = Preprocessor::new();
+    source
+        .add_source_with_includes(root, name, Path::new(""), &fixture_reader(files))
+        .unwrap();
+    source
 }
 
-#[test]
-fn resolve_includes_filename_fidelity() {
-    // The included unit's filename must be the included file's own path,
-    // NOT the including (root) file's name -- the property text-splicing
-    // could never give, since a spliced file has no filename of its own.
-    let reader = fixture_reader(vec![("lib.mms", "OCTA 1\n")]);
-    let units = MMixAssembler::resolve_includes(
-        "INCLUDE lib.mms\nOCTA 2\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap();
-
-    assert_eq!(units[0].0, "lib.mms");
-    assert_ne!(units[0].0, "root.mms");
+fn written(source: &Preprocessor) -> String {
+    let mut out = Vec::new();
+    source.write_to(&mut out).unwrap();
+    String::from_utf8(out).unwrap()
 }
 
-#[test]
-fn resolve_includes_pads_line_numbers_after_an_include() {
-    let reader = fixture_reader(vec![("lib.mms", "OCTA 1\n")]);
-    let units = MMixAssembler::resolve_includes(
-        "% a\nINCLUDE lib.mms\nBYTE 0\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap();
-
-    // Trailing host segment: `BYTE 0` was on absolute line 3, so it must
-    // be preceded by exactly 2 padding newlines.
-    let host_segment = &units.last().unwrap().1;
-    assert_eq!(host_segment.matches('\n').count() - 1, 2);
-    assert!(host_segment.starts_with("\n\nBYTE 0"));
-
-    // Parse it through the real assembler and confirm the reported line
-    // number is the ABSOLUTE line 3, not the padded segment's line 1.
-    let mut asm = MMixAssembler::new(&units[0].1, &units[0].0);
-    for (name, src) in units.iter().skip(1) {
-        asm.add_source(src, name);
-    }
+fn assembled(source: Preprocessor) -> MMixAssembler {
+    let mut asm = MMixAssembler::from_preprocessor(source);
     asm.parse().unwrap();
-    // `lib.mms`'s `OCTA 1` occupies address 0..8, so `BYTE 0` -- at
-    // absolute line 3 thanks to padding -- lands at address 8.
+    asm
+}
+
+fn error_of(source: Preprocessor) -> String {
+    MMixAssembler::from_preprocessor(source)
+        .parse()
+        .expect_err("the source must be rejected")
+}
+
+/// Everything an assembly reports.
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    error: Option<String>,
+    warnings: Vec<String>,
+    object: Vec<u8>,
+    locations: Vec<(u64, SourceLoc)>,
+}
+
+fn outcome(source: Preprocessor, piece_size: usize) -> Outcome {
+    let mut asm = MMixAssembler::from_preprocessor(source);
+    asm.piece_size = piece_size;
+    let error = asm.parse().err();
+    let locations = asm
+        .instructions
+        .iter()
+        .filter_map(|(addr, _)| asm.source_loc(*addr).map(|loc| (*addr, loc.clone())))
+        .collect();
+    Outcome {
+        error,
+        warnings: asm.warnings().to_vec(),
+        object: asm.generate_object_code(),
+        locations,
+    }
+}
+
+// --- INCLUDE ---
+
+#[test]
+fn an_include_places_the_included_lines_before_the_later_host_lines() {
+    let source = expanded(
+        "root.mms",
+        "INCLUDE lib.mms\nOCTA 2\n",
+        vec![("lib.mms", "OCTA 1\n")],
+    );
+
+    assert_eq!(
+        written(&source),
+        "# 1 \"lib.mms\"\nOCTA 1\n# 2 \"root.mms\"\nOCTA 2\n"
+    );
+}
+
+#[test]
+fn included_lines_carry_the_included_files_own_name() {
+    let asm = assembled(expanded(
+        "root.mms",
+        "INCLUDE lib.mms\nOCTA 2\n",
+        vec![("lib.mms", "OCTA 1\n")],
+    ));
+
+    assert_eq!(asm.source_loc(0).unwrap().file, "lib.mms");
+    assert_eq!(asm.source_loc(8).unwrap().file, "root.mms");
+}
+
+#[test]
+fn host_line_numbers_stay_absolute_after_an_include() {
+    let asm = assembled(expanded(
+        "root.mms",
+        "% a\nINCLUDE lib.mms\nBYTE 0\n",
+        vec![("lib.mms", "OCTA 1\n")],
+    ));
+
     assert_eq!(asm.addr_for_line("root.mms", 3), Some(8));
 }
 
 #[test]
-fn resolve_includes_nested_relative_resolution() {
+fn a_nested_include_resolves_against_the_including_files_directory() {
+    let mut source = Preprocessor::new();
     let reader = fixture_reader(vec![
         ("a/sub/b.mms", "INCLUDE c.mms\nOCTA 2\n"),
         ("a/sub/c.mms", "OCTA 3\n"),
     ]);
-    let units = MMixAssembler::resolve_includes(
-        "INCLUDE sub/b.mms\nOCTA 1\n",
-        "a/root.mms",
-        std::path::Path::new("a"),
-        &reader,
-    )
-    .unwrap();
+    source
+        .add_source_with_includes(
+            "INCLUDE sub/b.mms\nOCTA 1\n",
+            "a/root.mms",
+            Path::new("a"),
+            &reader,
+        )
+        .unwrap();
 
-    let c_unit = units
-        .iter()
-        .find(|(name, _)| name.contains("c.mms"))
-        .expect("c.mms unit present");
-    assert_eq!(c_unit.0, "a/sub/c.mms");
-    assert!(c_unit.1.contains("OCTA 3"));
+    assert!(written(&source).starts_with("# 1 \"a/sub/c.mms\"\nOCTA 3\n"));
 }
 
 #[test]
-fn resolve_includes_cycle_is_an_error() {
+fn an_include_cycle_is_an_error() {
     let reader = fixture_reader(vec![
         ("a.mms", "INCLUDE b.mms\n"),
         ("b.mms", "INCLUDE a.mms\n"),
     ]);
-    let err = MMixAssembler::resolve_includes(
-        "INCLUDE a.mms\n",
-        "driver.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap_err();
+    let err = Preprocessor::new()
+        .add_source_with_includes("INCLUDE a.mms\n", "driver.mms", Path::new(""), &reader)
+        .unwrap_err();
 
     assert!(err.contains("cycle"));
     assert!(err.contains("a.mms"));
@@ -111,71 +132,113 @@ fn resolve_includes_cycle_is_an_error() {
 }
 
 #[test]
-fn resolve_includes_missing_file_is_an_error_not_a_panic() {
-    let reader = fixture_reader(vec![]);
-    let err = MMixAssembler::resolve_includes(
-        "INCLUDE missing.mms\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap_err();
+fn a_missing_include_is_an_error_not_a_panic() {
+    let err = Preprocessor::new()
+        .add_source_with_includes(
+            "INCLUDE missing.mms\n",
+            "root.mms",
+            Path::new(""),
+            &fixture_reader(vec![]),
+        )
+        .unwrap_err();
 
     assert!(err.contains("missing.mms"));
 }
 
 #[test]
-fn resolve_includes_passthrough_preserves_content_with_no_include() {
-    let reader = fixture_reader(vec![]);
-    let source = "OCTA 1\nOCTA 2";
-    let units =
-        MMixAssembler::resolve_includes(source, "root.mms", std::path::Path::new(""), &reader)
-            .unwrap();
+fn a_failed_include_leaves_the_preprocessor_unchanged() {
+    let mut source = Preprocessor::new();
+    source.add_source("SWYM\n", "first.mms");
+    let before = written(&source);
 
-    assert_eq!(units.len(), 1);
-    assert_eq!(units[0].0, "root.mms");
-    assert_eq!(units[0].1, source);
+    let reader = fixture_reader(vec![("lib.mms", "HALT\n")]);
+    source
+        .add_source_with_includes(
+            "HALT\nINCLUDE lib.mms\nINCLUDE gone.mms\n",
+            "root.mms",
+            Path::new(""),
+            &reader,
+        )
+        .unwrap_err();
+
+    assert_eq!(written(&source), before);
+    assert_eq!(source.source_text("lib.mms", 1), None);
+    assert_eq!(source.source_text("root.mms", 1), None);
 }
 
 #[test]
-fn resolve_includes_recognizes_comment_case() {
-    // INCLUDE matches in upper case only; a lower-case
-    // `include` is ordinary source text, never expanded.
-    let reader = fixture_reader(vec![("lib.mms", "OCTA 1\n")]);
+fn source_with_no_include_prints_as_written() {
+    let source = expanded("root.mms", "OCTA 1\nOCTA 2", vec![]);
 
-    let lower_with_comment = MMixAssembler::resolve_includes(
-        "include lib.mms  % pull it in\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap();
-    let quoted = MMixAssembler::resolve_includes(
-        "INCLUDE \"lib.mms\"\n",
-        "root.mms",
-        std::path::Path::new(""),
-        &reader,
-    )
-    .unwrap();
+    assert_eq!(written(&source), "# 1 \"root.mms\"\nOCTA 1\nOCTA 2\n");
+}
 
-    assert_eq!(lower_with_comment.len(), 1);
-    assert_eq!(lower_with_comment[0].1, "include lib.mms  % pull it in\n");
-    assert_eq!(quoted.len(), 1);
-    assert_eq!(quoted[0].1, "OCTA 1\n");
-    assert!(quoted[0].1.contains("OCTA 1"));
+#[test]
+fn include_is_recognized_in_upper_case_only() {
+    let files = vec![("lib.mms", "OCTA 1\n")];
+    let lower = expanded("root.mms", "include lib.mms  % pull it in\n", files.clone());
+    let quoted = expanded("root.mms", "INCLUDE \"lib.mms\"\n", files);
+
+    assert_eq!(
+        written(&lower),
+        "# 1 \"root.mms\"\ninclude lib.mms  % pull it in\n"
+    );
+    assert_eq!(written(&quoted), "# 1 \"lib.mms\"\nOCTA 1\n");
+}
+
+#[test]
+fn add_source_leaves_an_include_line_for_the_assembler_to_reject() {
+    let mut asm = MMixAssembler::new("INCLUDE lib.mms\n", "root.mms");
+
+    let err = asm.parse().unwrap_err();
+
+    assert!(err.contains("unknown operation: INCLUDE lib.mms"), "{err}");
+}
+
+#[test]
+fn an_include_resolves_against_the_real_file_not_the_directives() {
+    let reader = fixture_reader(vec![("lib.mms", "HALT\n")]);
+    let mut source = Preprocessor::new();
+    source
+        .add_source_with_includes(
+            "# 1 \"sub/other.mms\"\nINCLUDE lib.mms\n",
+            "root.mms",
+            Path::new(""),
+            &reader,
+        )
+        .unwrap();
+
+    assert_eq!(assembled(source).source_loc(0).unwrap().file, "lib.mms");
+}
+
+#[test]
+fn an_include_error_reports_the_position_a_directive_gives() {
+    let err = Preprocessor::new()
+        .add_source_with_includes(
+            "# 5:3 \"x.mms\"\n INCLUDE missing.mms\n",
+            "root.mms",
+            Path::new(""),
+            &fixture_reader(vec![]),
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        err,
+        "x.mms:5:4: cannot read included file 'missing.mms': no such fixture file"
+    );
 }
 
 // --- leading byte order mark ---
 
 const BOM: &str = "\u{FEFF}";
 
-fn assemble_units(units: &[(String, String)]) -> MMixAssembler {
-    let mut asm = MMixAssembler::new(&units[0].1, &units[0].0);
-    for (name, src) in &units[1..] {
-        asm.add_source(src, name);
-    }
-    asm.parse().unwrap();
-    asm
+/// `root.mms` with `lib.mms` holding `lib` and `inner.mms` holding `OCTA 2`.
+fn expand(root: &str, lib: &str) -> Preprocessor {
+    expanded(
+        "root.mms",
+        root,
+        vec![("lib.mms", lib), ("inner.mms", "OCTA 2\n")],
+    )
 }
 
 #[test]
@@ -230,11 +293,6 @@ fn a_byte_order_mark_on_an_add_source_unit_is_dropped() {
     assert_eq!(with_mark.addr_for_line("second", 2), Some(0x200));
 }
 
-fn expand(root: &str, lib: &str) -> Vec<(String, String)> {
-    let reader = fixture_reader(vec![("lib.mms", lib), ("inner.mms", "OCTA 2\n")]);
-    MMixAssembler::resolve_includes(root, "root.mms", std::path::Path::new(""), &reader).unwrap()
-}
-
 #[test]
 fn an_included_file_with_a_byte_order_mark_and_an_include_on_line_one_expands() {
     let lib = "INCLUDE inner.mms\nOCTA 1\n";
@@ -242,9 +300,8 @@ fn an_included_file_with_a_byte_order_mark_and_an_include_on_line_one_expands() 
     let with_mark = expand(root, &format!("{BOM}{lib}"));
     let without_mark = expand(root, lib);
 
-    assert_eq!(with_mark, without_mark);
-    assert_eq!(with_mark.len(), 3);
-    assert_eq!(assemble_units(&with_mark).instructions.len(), 3);
+    assert_eq!(written(&with_mark), written(&without_mark));
+    assert_eq!(assembled(with_mark).instructions.len(), 3);
 }
 
 #[test]
@@ -252,9 +309,8 @@ fn a_root_file_with_a_byte_order_mark_and_an_include_on_line_one_expands() {
     let root = "INCLUDE lib.mms\nOCTA 3\n";
     let with_mark = expand(&format!("{BOM}{root}"), "OCTA 1\n");
 
-    assert_eq!(with_mark, expand(root, "OCTA 1\n"));
-    assert_eq!(with_mark.len(), 2);
-    assert_eq!(with_mark[0].0, "lib.mms");
+    assert_eq!(written(&with_mark), written(&expand(root, "OCTA 1\n")));
+    assert_eq!(assembled(with_mark).source_loc(0).unwrap().file, "lib.mms");
 }
 
 #[test]
@@ -262,7 +318,7 @@ fn an_included_unit_reaches_the_assembler_without_a_byte_order_mark() {
     let with_mark = expand("INCLUDE lib.mms\n", &format!("{BOM}LOC #300\nOCTA 1\n"));
 
     assert_eq!(
-        assemble_units(&with_mark).addr_for_line("lib.mms", 2),
+        assembled(with_mark).addr_for_line("lib.mms", 2),
         Some(0x300)
     );
 }
@@ -273,8 +329,7 @@ fn a_second_byte_order_mark_is_text_on_every_path() {
     let mut direct = MMixAssembler::new(&source, "root.mms");
     direct.parse().unwrap();
 
-    let resolved = expand(&source, "");
-    let through_includes = assemble_units(&resolved);
+    let through_includes = assembled(expand(&source, ""));
 
     assert_eq!(direct.instructions, through_includes.instructions);
     assert_eq!(direct.instructions[0].0, 0);
@@ -289,14 +344,386 @@ fn a_second_byte_order_mark_is_text_on_every_path() {
 }
 
 #[test]
-fn a_file_of_one_byte_order_mark_contributes_no_unit() {
-    assert!(expand(BOM, "").is_empty());
-    assert!(!expand(&format!("{BOM}{BOM}"), "").is_empty());
+fn a_source_holds_more_than_blanks_only_past_its_byte_order_mark() {
+    let contributes = |root: &str| {
+        Preprocessor::new()
+            .add_source_with_includes(root, "root.mms", Path::new(""), &fixture_reader(vec![]))
+            .unwrap()
+    };
+
+    assert!(!contributes(BOM));
+    assert!(contributes(&format!("{BOM}{BOM}")));
+    assert!(!contributes(" \t\r\n\n"));
 }
 
 #[test]
 fn a_byte_order_mark_alone_on_a_later_line_is_not_blank() {
-    let root = format!("INCLUDE lib.mms\n{BOM}\n");
+    let contributes = |root: &str| {
+        Preprocessor::new()
+            .add_source_with_includes(
+                root,
+                "root.mms",
+                Path::new(""),
+                &fixture_reader(vec![("lib.mms", "")]),
+            )
+            .unwrap()
+    };
 
-    assert_eq!(expand(&root, "OCTA 1\n").len(), 2);
+    assert!(contributes(&format!("INCLUDE lib.mms\n{BOM}\n")));
+    assert!(!contributes("INCLUDE lib.mms\n\n"));
+}
+
+// --- the printed form ---
+
+#[test]
+fn the_documented_example_prints_exactly() {
+    let root = "% header\nMain    SET     $1,1\nINCLUDE lib.mms\n        TRAP    0,Halt,0\n";
+    let source = expanded(
+        "a.mms",
+        root,
+        vec![("lib.mms", "Inc     ADD     $1,$1,1\n")],
+    );
+
+    assert_eq!(
+        written(&source),
+        "# 2 \"a.mms\"\nMain    SET     $1,1\n# 1 \"lib.mms\"\nInc     ADD     $1,$1,1\n\
+         # 4 \"a.mms\"\n        TRAP    0,Halt,0\n"
+    );
+}
+
+#[test]
+fn a_gap_of_seven_lines_prints_empty_and_of_eight_prints_a_directive() {
+    let printed = |comments: usize| {
+        let mut source = Preprocessor::new();
+        source.add_source(
+            format!("Main SWYM\n{}SWYM\n", "%\n".repeat(comments)),
+            "a.mms",
+        );
+        written(&source)
+    };
+
+    assert_eq!(
+        printed(7),
+        format!("# 1 \"a.mms\"\nMain SWYM\n{}SWYM\n", "\n".repeat(7))
+    );
+    assert_eq!(
+        printed(8),
+        "# 1 \"a.mms\"\nMain SWYM\n# 10 \"a.mms\"\nSWYM\n"
+    );
+}
+
+#[test]
+fn a_source_of_comments_prints_a_directive_and_still_counts_as_source() {
+    let mut source = Preprocessor::new();
+    source.add_source("% one\n% two\n", "c.mms");
+
+    let printed = written(&source);
+
+    assert_eq!(printed, "# 1 \"c.mms\"\n");
+    assert!(
+        Preprocessor::new()
+            .add_source_with_includes(
+                printed,
+                "printed.mms",
+                Path::new(""),
+                &fixture_reader(vec![])
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_blank_source_prints_nothing() {
+    let mut source = Preprocessor::new();
+    source.add_source("\n \t\n", "blank.mms");
+
+    assert_eq!(written(&source), "");
+}
+
+#[test]
+fn each_source_prints_its_own_directive() {
+    let mut source = Preprocessor::new();
+    source.add_source("SWYM\n", "a.mms");
+    source.add_source("\nSWYM\n", "a.mms");
+
+    assert_eq!(
+        written(&source),
+        "# 1 \"a.mms\"\nSWYM\n# 2 \"a.mms\"\nSWYM\n"
+    );
+}
+
+#[test]
+fn a_column_prints_only_when_a_directive_gave_one() {
+    let mut source = Preprocessor::new();
+    source.add_source("# 3:5 \"b.mms\"\nSWYM\nSWYM\n", "a.mms");
+
+    assert_eq!(written(&source), "# 3:5 \"b.mms\"\nSWYM\nSWYM\n");
+}
+
+#[test]
+fn write_to_refuses_a_directive_that_would_not_read_as_one() {
+    let refusal = |text: &str, name: &str| {
+        let mut source = Preprocessor::new();
+        source.add_source(text, name);
+        source.write_to(Vec::new()).unwrap_err()
+    };
+
+    for (text, name, shown) in [
+        ("SWYM\n", "", "''"),
+        ("SWYM\n", "a\"b.mms", "a\"b.mms"),
+        ("SWYM\n", "a\nb.mms", "a\nb.mms"),
+        ("# 999999999 \"long.mms\"\n%\nSWYM\n", "a.mms", "long.mms"),
+    ] {
+        let err = refusal(text, name);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+        assert!(err.to_string().contains(shown), "{err}");
+    }
+}
+
+#[test]
+fn write_to_reports_a_failed_write() {
+    struct Full;
+    impl io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut source = Preprocessor::new();
+    source.add_source("SWYM\n", "a.mms");
+
+    let err = source.write_to(Full).unwrap_err();
+
+    assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+}
+
+// --- reading directives ---
+
+#[test]
+fn every_directive_form_is_read() {
+    for (directive, site) in [
+        ("# 13 \"foo.mms\"", "foo.mms:13:8:"),
+        ("#13\"foo.mms\"", "foo.mms:13:8:"),
+        ("#\t 13:5 \t\"foo.mms\" trailing text", "foo.mms:13:12:"),
+        ("# 013 \"foo.mms\"\r", "foo.mms:13:8:"),
+        ("# 999999999 \"foo.mms\"", "foo.mms:999999999:8:"),
+        ("# 13:1 \"a b.mms\"", "a b.mms:13:8:"),
+    ] {
+        let err = assemble_err(&format!("{directive}\nSET $1,oops\n"));
+        assert!(err.starts_with(site), "{directive:?}: {err}");
+    }
+}
+
+#[test]
+fn every_near_miss_is_a_comment() {
+    for directive in [
+        "# \"foo.mms\"",
+        "# 0 \"foo.mms\"",
+        "# 1234567890 \"foo.mms\"",
+        "# 13:0 \"foo.mms\"",
+        "# 13:1234567890 \"foo.mms\"",
+        "# 13: \"foo.mms\"",
+        "# 13 :5 \"foo.mms\"",
+        "# +13 \"foo.mms\"",
+        "# 13 \"\"",
+        "# 13 \"foo.mms",
+        "# 13 foo.mms",
+    ] {
+        let err = assemble_err(&format!("{directive}\nSET $1,oops\n"));
+        assert!(err.starts_with("<test>:2:8:"), "{directive:?}: {err}");
+    }
+}
+
+#[test]
+fn a_directive_out_of_column_one_is_ordinary_text() {
+    let err = assemble_err("  # 13 \"foo.mms\"\nSET $1,oops\n");
+
+    assert!(err.starts_with("<test>:2:8:"), "{err}");
+}
+
+#[test]
+fn a_column_applies_to_one_line() {
+    assert_eq!(
+        assemble_err("# 3:5 \"a.mms\"\nSET $1,oops\n"),
+        "a.mms:3:12: Undefined symbol: oops"
+    );
+    assert_eq!(
+        assemble_err("# 3:5 \"a.mms\"\nSET $1,0\nSET $1,oops\n"),
+        "a.mms:4:8: Undefined symbol: oops"
+    );
+    assert_eq!(
+        assemble_err("# 3:5 \"a.mms\"\n% note\nSET $1,oops\n"),
+        "a.mms:4:8: Undefined symbol: oops"
+    );
+}
+
+#[test]
+fn a_column_offsets_a_diagnostic_read_from_a_remark() {
+    assert_eq!(
+        assemble_err("# 9:4 \"a.mms\"\nMain BYTE \"ab\n"),
+        "a.mms:9:14: syntax error: expected data_value"
+    );
+}
+
+#[test]
+fn a_directive_in_an_included_file_ends_with_that_file() {
+    let err = error_of(expanded(
+        "root.mms",
+        "INCLUDE lib.mms\nSET $1,oops\n",
+        vec![("lib.mms", "# 100 \"z.mms\"\nSWYM\n")],
+    ));
+
+    assert_eq!(err, "root.mms:2:8: Undefined symbol: oops");
+}
+
+/// Both directive forms, a jump forward and back in the line numbers, a
+/// dropped line after a column directive and a directive in an included file.
+const DIRECTED_ROOT: &str = r#"# 100 "x.mms"
+Start   JMP     Ahead
+        BYTE    300
+# 3 "y.mms"
+Back    SWYM
+# 40:7 "x.mms"
+% dropped right after a column directive
+Ahead   JMP     Back
+# 7:5 "z.mms"
+        BYTE    1+255+1
+INCLUDE lib.mms
+        JMP     Start
+"#;
+
+const DIRECTED_LIB: &str = "# 900 \"deep.mms\"\nLib     BYTE    1000\n";
+
+#[test]
+fn printed_directed_source_assembles_as_the_original() {
+    let root_with_fault = format!("{DIRECTED_ROOT}        SET     $1,nowhere\n");
+
+    for (root, expect_error) in [(DIRECTED_ROOT, false), (&root_with_fault, true)] {
+        let original = expanded("root.mms", root, vec![("lib.mms", DIRECTED_LIB)]);
+        let printed = written(&original);
+        let reread = expanded("printed.mms", &printed, vec![]);
+
+        let first = outcome(original, PIECE_SIZE);
+        assert_eq!(first.error.is_some(), expect_error, "{first:?}");
+        assert_eq!(first, outcome(reread, PIECE_SIZE), "{printed}");
+    }
+
+    let warnings = outcome(
+        expanded("root.mms", DIRECTED_ROOT, vec![("lib.mms", DIRECTED_LIB)]),
+        PIECE_SIZE,
+    )
+    .warnings;
+    let sites: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.split(" warning:").next().unwrap())
+        .collect();
+    assert_eq!(sites, ["x.mms:101:17:", "z.mms:7:21:", "deep.mms:900:17:"]);
+}
+
+// --- pieces ---
+
+const FILLER_LINE: &str = "        ADDU    $1,$1,1     count one more\n";
+
+#[test]
+fn the_piece_size_never_changes_a_result() {
+    let filler = FILLER_LINE.repeat(600);
+    let lib = "Lib     BYTE    300\n";
+    let root = format!(
+        "Main    SET     $1,0\nINCLUDE lib.mms\n{filler}# 50:3 \"other.mms\"\n        \
+         BYTE    1;BYTE 999\n% note\n{filler}"
+    );
+    let faulty = format!("{root}        SET     $1,nowhere\n");
+
+    for (root, faulty) in [(&root, false), (&faulty, true)] {
+        let run = |piece_size| {
+            outcome(
+                expanded("root.mms", root, vec![("lib.mms", lib)]),
+                piece_size,
+            )
+        };
+        let whole = run(usize::MAX);
+
+        assert_eq!(whole.warnings.len(), 2);
+        assert_eq!(whole.error.is_some(), faulty);
+        assert_eq!(run(1), whole);
+        assert_eq!(run(PIECE_SIZE), whole);
+    }
+}
+
+#[test]
+fn positions_past_the_first_piece_are_right() {
+    let filler = format!("% note\n{FILLER_LINE}").repeat(600);
+    let cases = [("", 0), ("INCLUDE lib.mms\n", 1)];
+
+    for (opening, offset) in cases {
+        let root = format!("{opening}{filler}        BYTE    300\nMark    SWYM\n");
+        let asm = assembled(expanded("root.mms", &root, vec![("lib.mms", "SWYM\n")]));
+
+        let warning = &asm.warnings()[0];
+        assert!(
+            warning.starts_with(&format!("root.mms:{}:17:", 1201 + offset)),
+            "{warning}"
+        );
+        let mark = asm.source_loc(asm.labels["Mark"]).unwrap();
+        assert_eq!((mark.file.as_str(), mark.line), ("root.mms", 1202 + offset));
+
+        let faulty = format!("{root}        SET     $1,nowhere\n");
+        let err = error_of(expanded("root.mms", &faulty, vec![("lib.mms", "SWYM\n")]));
+        assert_eq!(
+            err,
+            format!("root.mms:{}:20: Undefined symbol: nowhere", 1203 + offset)
+        );
+    }
+}
+
+// --- source text and locations ---
+
+#[test]
+fn source_text_returns_any_line_of_a_read_file_after_an_include() {
+    let asm = assembled(expanded(
+        "root.mms",
+        "% top\nMain SWYM\nINCLUDE lib.mms\nBack SWYM\n",
+        vec![("lib.mms", "% lib\nSWYM\n")],
+    ));
+
+    assert_eq!(asm.source_text("root.mms", 1), Some("% top"));
+    assert_eq!(asm.source_text("root.mms", 4), Some("Back SWYM"));
+    assert_eq!(asm.source_text("lib.mms", 1), Some("% lib"));
+    assert_eq!(asm.source_text("lib.mms", 3), None);
+    assert_eq!(asm.source_text("root.mms", 0), None);
+    assert_eq!(asm.source_text("other.mms", 1), None);
+}
+
+#[test]
+fn source_text_prefers_a_line_a_directive_placed() {
+    let mut source = Preprocessor::new();
+    source.add_source(
+        "% first\n# 1 \"copy.mms\"\nSWYM\r\n# 5 \"gone.mms\"\nHALT\n",
+        "copy.mms",
+    );
+
+    assert_eq!(source.source_text("copy.mms", 1), Some("SWYM"));
+    assert_eq!(source.source_text("copy.mms", 3), Some("SWYM"));
+    assert_eq!(source.source_text("gone.mms", 5), Some("HALT"));
+    assert_eq!(source.source_text("gone.mms", 6), None);
+}
+
+#[test]
+fn the_first_of_two_sources_with_one_name_wins_source_text() {
+    let mut source = Preprocessor::new();
+    source.add_source("SWYM\n", "a.mms");
+    source.add_source("HALT\n", "a.mms");
+
+    assert_eq!(source.source_text("a.mms", 1), Some("SWYM"));
+}
+
+#[test]
+fn source_loc_covers_the_first_item_at_an_address_with_the_latest_location() {
+    let mut asm = MMixAssembler::new("LOC #0\nOCTA 1\nLOC #0\nBYTE 2\n", "<test>");
+    asm.parse().unwrap();
+
+    assert_eq!(asm.source_loc(7).map(|loc| loc.line), Some(4));
+    assert_eq!(asm.source_loc(8), None);
 }

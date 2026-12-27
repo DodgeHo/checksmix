@@ -86,7 +86,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let mnem = parts.required()?;
         let operands = parts.required()?;
@@ -123,7 +123,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let mnem = parts.next();
         let operands = parts.required()?;
@@ -142,7 +142,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let mnem = parts.required()?;
         let operands = parts.required()?;
@@ -178,7 +178,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let _mnem = parts.next(); // Skip mnemonic
         let operand = parts.required()?; // Get operand_list_two
@@ -222,7 +222,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let _mnem = parts.next(); // Skip mnemonic
         let operand = parts.required()?; // Get operand_list_two
@@ -252,7 +252,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let _mnem = parts.next();
         let operand = parts.required()?;
@@ -272,7 +272,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<MMixInstruction, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let mut parts = Children::of(pair);
         let _mnem = parts.next();
         let operand = parts.required()?;

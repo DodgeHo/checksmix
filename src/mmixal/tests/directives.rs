@@ -180,19 +180,17 @@ fn test_string_character_overflow_warns_at_its_opening_quote() {
 }
 
 #[test]
-fn test_string_spanning_a_crlf_line_break_keeps_the_carriage_return() {
-    let mut asm = MMixAssembler::new("BYTE \"a\r\nb\"", "<test>");
-    asm.parse().unwrap();
-    let bytes: Vec<MMixInstruction> = asm.instructions.iter().map(|(_, i)| i.clone()).collect();
-    assert_eq!(
-        bytes,
-        [
-            MMixInstruction::BYTE(0x61),
-            MMixInstruction::BYTE(0x0D),
-            MMixInstruction::BYTE(0x0A),
-            MMixInstruction::BYTE(0x62),
-        ]
-    );
+fn a_string_cannot_cross_a_line() {
+    for ending in ["\n", "\r\n"] {
+        for next_line in ["cd\"", "% cd\"", "\""] {
+            let source = format!("Main BYTE \"ab{ending}{next_line}{ending}");
+            assert_eq!(
+                assemble_err(&source),
+                "<test>:1:11: syntax error: expected data_value",
+                "{source:?}"
+            );
+        }
+    }
 }
 
 #[test]

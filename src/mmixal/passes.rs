@@ -3,12 +3,13 @@
 use super::MMixAssembler;
 use super::MMixalParser;
 use super::Rule;
-use super::SourceLoc;
 use super::SymbolType;
 use super::instructions::MMixInstruction;
+use super::preprocess::{Origin, Piece};
 use super::tree::Children;
 use crate::encode::encode_instruction_bytes;
 use crate::mmo::SpecialBlock;
+use std::sync::Arc;
 use tracing::debug;
 
 /// Whether binding a statement's label first rejects a location counter
@@ -25,14 +26,11 @@ enum AddrCheck {
 
 impl MMixAssembler {
     /// Return every field a parse writes to the state `new` and `add_source`
-    /// built, so each `parse` starts from it. The sources and the
-    /// predefined names are inputs and stay.
+    /// built, so each `parse` starts from it. The source and the predefined
+    /// names are inputs and stay.
     fn reset_parse_state(&mut self) {
-        self.current_filename = self
-            .sources
-            .first()
-            .map(|unit| unit.filename.clone())
-            .unwrap_or_default();
+        self.origin = Origin::default();
+        self.current_filename = self.source.first_name().to_string();
         self.current_prefix.clear();
         self.labels.clear();
         self.symbols = self.predefined_symbols.clone();
@@ -44,7 +42,6 @@ impl MMixAssembler {
         self.next_greg = Self::FIRST_GREG;
         self.greg_inits.clear();
         self.greg_inits_seen = 0;
-        self.current_unit_index = 0;
         self.debug_info.clear();
         self.local_labels = Default::default();
         self.local_occurrence = [0; 10];
@@ -79,31 +76,14 @@ impl MMixAssembler {
     /// Pass 1: Collect all labels and their addresses, process IS directives
     /// Pass 2: Generate instructions with resolved label references
     ///
-    /// Each pass walks every translation unit in command-line order, threading
+    /// Each pass walks every source line in command-line order, threading
     /// `current_addr`, `current_prefix`, and the symbol tables across files so
     /// the result matches assembling the concatenation of the inputs. The
     /// PREFIX state starts clear in each pass.
     fn parse_two_pass(&mut self) -> Result<(), String> {
-        use pest::Parser;
-
-        let sources = self.sources.clone();
         debug!("Pass 1: Collecting labels and symbols");
 
-        for (index, unit) in sources.iter().enumerate() {
-            self.current_filename = unit.filename.clone();
-            self.current_unit_index = index;
-            let pairs = MMixalParser::parse(Rule::program, &unit.preprocessed)
-                .map_err(|e| Self::format_parse_error(&e, &unit.filename, &unit.preprocessed))?;
-            for pair in pairs {
-                if pair.as_rule() == Rule::program {
-                    for line_pair in pair.into_inner() {
-                        if line_pair.as_rule() == Rule::line {
-                            self.first_pass_line(line_pair, &unit.preprocessed, &unit.filename)?;
-                        }
-                    }
-                }
-            }
-        }
+        self.walk_lines(Self::first_pass_line)?;
 
         if let Some((file, line, col)) = &self.bspec_open_site {
             return Err(format!(
@@ -142,31 +122,68 @@ impl MMixAssembler {
 
         debug!("Pass 2: Generating instructions");
 
-        for (index, unit) in sources.iter().enumerate() {
-            self.current_filename = unit.filename.clone();
-            self.current_unit_index = index;
-            let pairs = MMixalParser::parse(Rule::program, &unit.preprocessed)
-                .map_err(|e| Self::format_parse_error(&e, &unit.filename, &unit.preprocessed))?;
+        self.walk_lines(|assembler, line_pair, _| {
+            for stmt_pair in line_pair.into_inner() {
+                if stmt_pair.as_rule() == Rule::statement {
+                    let (line, col) = assembler.position(&stmt_pair);
+                    assembler
+                        .second_pass_statement(stmt_pair)
+                        .map_err(|e| assembler.locate_fallback(e, line, col))?;
+                }
+            }
+            Ok(())
+        })?;
+
+        self.current_addr = saved_addr;
+        self.past_end = saved_past_end;
+        Ok(())
+    }
+
+    /// Parses the source a piece at a time and hands each line, with the
+    /// text of its piece, to `visit`. Each parse tree drops before the next
+    /// piece is parsed.
+    fn walk_lines(
+        &mut self,
+        mut visit: impl FnMut(&mut Self, pest::iterators::Pair<Rule>, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use pest::Parser;
+        use pest::error::LineColLocation;
+
+        let source = Arc::clone(&self.source);
+        let mut pieces = source.pieces(self.piece_size);
+        let mut piece = Piece::default();
+        while pieces.read_into(&mut piece) {
+            let pairs = MMixalParser::parse(Rule::program, piece.text()).map_err(|e| {
+                let (line, _) = match e.line_col {
+                    LineColLocation::Pos(at) | LineColLocation::Span(at, _) => at,
+                };
+                self.enter(&piece, line);
+                self.format_parse_error(&e, piece.text())
+            })?;
             for pair in pairs {
                 if pair.as_rule() == Rule::program {
                     for line_pair in pair.into_inner() {
                         if line_pair.as_rule() == Rule::line {
-                            for stmt_pair in line_pair.into_inner() {
-                                if stmt_pair.as_rule() == Rule::statement {
-                                    let (line, col) = stmt_pair.line_col();
-                                    self.second_pass_statement(stmt_pair)
-                                        .map_err(|e| self.locate_fallback(e, line, col))?;
-                                }
-                            }
+                            let (line, _) = line_pair.line_col();
+                            self.enter(&piece, line);
+                            visit(self, line_pair, piece.text())?;
                         }
                     }
                 }
             }
         }
-
-        self.current_addr = saved_addr;
-        self.past_end = saved_past_end;
         Ok(())
+    }
+
+    /// Makes `line` of `piece` the line being walked.
+    fn enter(&mut self, piece: &Piece, line: usize) {
+        let Some(origin) = piece.origin(line) else {
+            return;
+        };
+        if self.current_filename != origin.file() {
+            origin.file().clone_into(&mut self.current_filename);
+        }
+        self.origin = origin.clone();
     }
 
     /// Pass 1's per-line walk. Tracks where the current `;`-delimited
@@ -180,7 +197,6 @@ impl MMixAssembler {
         &mut self,
         line_pair: pest::iterators::Pair<Rule>,
         source: &str,
-        filename: &str,
     ) -> Result<(), String> {
         let mut segment_start = line_pair.as_span().start();
         let line_indented = Self::line_opens_indented(source, segment_start);
@@ -199,18 +215,17 @@ impl MMixAssembler {
                         && let Some(label_pair) = Self::statement_label_pair(&stmt_pair)
                         && stmt_pair.as_span().end() > label_pair.as_span().end()
                     {
-                        return Err(Self::indented_label_statement_error(
+                        return Err(self.indented_label_statement_error(
                             &stmt_pair,
                             &label_pair,
                             source,
-                            filename,
                             segment_start,
                         ));
                     }
                     bare_label = Self::statement_is_label_only(&stmt_pair)
                         .then(|| stmt_pair.clone().into_inner().next())
                         .flatten();
-                    let (line, col) = stmt_pair.line_col();
+                    let (line, col) = self.position(&stmt_pair);
                     self.first_pass_statement(stmt_pair)
                         .map_err(|e| self.locate_fallback(e, line, col))?;
                 }
@@ -218,40 +233,27 @@ impl MMixAssembler {
                     if let Some(label_pair) = bare_label.as_ref()
                         && stmt_pair.as_str().is_empty()
                     {
-                        if let Some(err) = Self::bare_reserved_mnemonic_error(
+                        if let Some(err) = self.bare_reserved_mnemonic_error(
                             label_pair,
                             &stmt_pair,
                             source,
-                            filename,
                             segment_start,
                         ) {
                             return Err(err);
                         }
                         if is_first_segment && line_indented {
-                            return Err(Self::indented_bare_label_error(
+                            return Err(self.indented_bare_label_error(
                                 label_pair,
                                 &stmt_pair,
                                 source,
-                                filename,
                                 segment_start,
                             ));
                         }
                     }
                     if bare_label.is_some() {
-                        Self::diagnose_unrecognized_opcode(
-                            &stmt_pair,
-                            source,
-                            filename,
-                            segment_start,
-                        )?;
+                        self.diagnose_unrecognized_opcode(&stmt_pair, source, segment_start)?;
                     } else {
-                        Self::check_remark(
-                            &stmt_pair,
-                            source,
-                            filename,
-                            segment_start,
-                            has_statement,
-                        )?;
+                        self.check_remark(&stmt_pair, source, segment_start, has_statement)?;
                     }
                     // Skip the `;` that follows, if any, so the next
                     // segment starts clean.
@@ -277,25 +279,21 @@ impl MMixAssembler {
         for inner_pair in pair.into_inner() {
             match inner_pair.as_rule() {
                 Rule::label_def => {
-                    let (line, col) = inner_pair.line_col();
+                    let (line, col) = self.position(&inner_pair);
                     let ident = Children::of(inner_pair).required()?;
                     pending_label = Some((ident.as_str().to_string(), line, col));
                 }
                 Rule::local_label_def => {
-                    let (line, col) = inner_pair.line_col();
+                    let (line, col) = self.position(&inner_pair);
                     let digit = Self::local_digit(inner_pair.as_str());
                     pending_local = Some((digit, line, col));
                     self.local_pending_digit = Some(digit);
                 }
                 Rule::instruction => {
                     if self.in_special_mode {
-                        return Err(Self::special_mode_content_error(
-                            &self.current_filename,
-                            &inner_pair,
-                            "an instruction",
-                        ));
+                        return Err(self.special_mode_content_error(&inner_pair, "an instruction"));
                     }
-                    let item = inner_pair.line_col();
+                    let item = self.position(&inner_pair);
                     Self::require_addr(
                         self.align_current_addr(Self::INSTRUCTION_ALIGNMENT),
                         &self.current_filename,
@@ -327,7 +325,7 @@ impl MMixAssembler {
                                     AddrCheck::Required,
                                 )?;
                             } else {
-                                let item = directive_pair.line_col();
+                                let item = self.position(&directive_pair);
                                 self.scan_uses_for_redefinition(&directive_pair);
                                 let alignment = Self::data_directive_alignment(&directive_pair)?;
                                 Self::require_addr(
@@ -356,11 +354,7 @@ impl MMixAssembler {
                         }
                         Rule::loc_directive => {
                             if self.in_special_mode {
-                                return Err(Self::special_mode_content_error(
-                                    &self.current_filename,
-                                    &directive_pair,
-                                    "LOC",
-                                ));
+                                return Err(self.special_mode_content_error(&directive_pair, "LOC"));
                             }
                             // A label on a LOC line names the location the
                             // counter held before LOC moves it, per the
@@ -397,7 +391,7 @@ impl MMixAssembler {
                             // through $254 (223 registers) are the whole
                             // supply.
                             let allocated_reg = if self.next_greg < 32 {
-                                let (line, col) = directive_pair.line_col();
+                                let (line, col) = self.position(&directive_pair);
                                 return Err(format!(
                                     "{}:{}:{}: GREG has no global register left: \
                                      $32 through $254 are all allocated",
@@ -539,12 +533,9 @@ impl MMixAssembler {
     /// Diagnostic for an instruction or `LOC` found between `BSPEC` and
     /// `ESPEC`: only `IS`, `PREFIX`, `GREG`, `LOCAL` and the four data
     /// directives are legal there.
-    fn special_mode_content_error(
-        filename: &str,
-        pair: &pest::iterators::Pair<Rule>,
-        what: &str,
-    ) -> String {
-        let (line, col) = pair.line_col();
+    fn special_mode_content_error(&self, pair: &pest::iterators::Pair<Rule>, what: &str) -> String {
+        let (line, col) = self.position(pair);
+        let filename = &self.current_filename;
         format!("{filename}:{line}:{col}: syntax error: {what} is not allowed inside BSPEC/ESPEC")
     }
 
@@ -581,7 +572,7 @@ impl MMixAssembler {
         let mut parts = Children::of(pair);
         let _keyword = parts.next();
         let operand = parts.required()?;
-        let (line, col) = operand.line_col();
+        let (line, col) = self.position(&operand);
         self.scan_uses_for_redefinition(&operand);
         let reg = self.parse_register(operand)?;
         self.local_declarations
@@ -592,7 +583,7 @@ impl MMixAssembler {
     /// `BSPEC expr`: opens special mode. `BSPEC` does not nest, and its
     /// operand must fit in two bytes.
     fn open_special_mode(&mut self, pair: pest::iterators::Pair<Rule>) -> Result<(), String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         if self.in_special_mode {
             return Err(format!(
                 "{}:{}:{}: syntax error: BSPEC does not nest",
@@ -602,7 +593,7 @@ impl MMixAssembler {
         let mut parts = Children::of(pair);
         let _keyword = parts.next();
         let operand = parts.required()?;
-        let (op_line, op_col) = operand.line_col();
+        let (op_line, op_col) = self.position(&operand);
         self.scan_uses_for_redefinition(&operand);
         let value = self.parse_number(operand)?;
         if value > 0xFFFF {
@@ -619,7 +610,7 @@ impl MMixAssembler {
     /// `ESPEC`: closes special mode; an `ESPEC` with no open `BSPEC` is an
     /// error.
     fn close_special_mode(&mut self, pair: &pest::iterators::Pair<Rule>) -> Result<(), String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(pair);
         if !self.in_special_mode {
             return Err(format!(
                 "{}:{}:{}: syntax error: ESPEC has no matching BSPEC",
@@ -664,10 +655,8 @@ impl MMixAssembler {
         &mut self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<(), String> {
-        // Captured before `into_inner()` consumes `pair`: the statement's
-        // line in the ACTIVE translation unit's PREPROCESSED text.
-        // `record_debug_info` maps it back to the original source line.
-        let (line, _) = pair.line_col();
+        // Captured before `into_inner()` consumes `pair`.
+        let (line, _) = self.position(&pair);
         let mut label_name: Option<(String, usize, usize)> = None;
         let mut pending_local: Option<u8> = None;
         let mut inst: Option<(MMixInstruction, (usize, usize))> = None;
@@ -676,7 +665,7 @@ impl MMixAssembler {
             match inner_pair.as_rule() {
                 Rule::label_def => {
                     let ident = Children::of(inner_pair).required()?;
-                    let (line, col) = ident.line_col();
+                    let (line, col) = self.position(&ident);
                     label_name = Some((ident.as_str().to_string(), line, col));
                 }
                 Rule::local_label_def => {
@@ -685,7 +674,7 @@ impl MMixAssembler {
                     self.local_pending_digit = Some(digit);
                 }
                 Rule::instruction => {
-                    let item = inner_pair.line_col();
+                    let item = self.position(&inner_pair);
                     Self::require_addr(
                         self.align_current_addr(Self::INSTRUCTION_ALIGNMENT),
                         &self.current_filename,
@@ -708,7 +697,7 @@ impl MMixAssembler {
                                 self.append_special_data(&instructions);
                                 self.restore_pending_local(&mut pending_local);
                             } else {
-                                let item = directive_pair.line_col();
+                                let item = self.position(&directive_pair);
                                 let alignment = Self::data_directive_alignment(&directive_pair)?;
                                 Self::require_addr(
                                     self.align_current_addr(alignment),
@@ -720,7 +709,7 @@ impl MMixAssembler {
                                 self.restore_pending_local(&mut pending_local);
                                 for instruction in instructions {
                                     let size = Self::instruction_size(&instruction);
-                                    self.record_debug_info(self.current_addr, line);
+                                    self.record_debug_info(self.current_addr, line, size);
                                     self.instructions.push((self.current_addr, instruction));
                                     Self::require_addr(
                                         self.place_item(size),
@@ -779,7 +768,7 @@ impl MMixAssembler {
         if let Some((instruction, item)) = inst {
             let size = Self::instruction_size(&instruction);
             debug!(inst = ?instruction, addr = format!("0x{:X}", self.current_addr), size, "Added instruction");
-            self.record_debug_info(self.current_addr, line);
+            self.record_debug_info(self.current_addr, line, size);
             self.instructions.push((self.current_addr, instruction));
             Self::require_addr(self.place_item(size), &self.current_filename, item)?;
         }
@@ -816,13 +805,5 @@ impl MMixAssembler {
         if let Some(digit) = pending.take() {
             self.record_local_label(digit, SymbolType::Constant(0), false);
         }
-    }
-
-    /// Record `addr`'s source location in the active translation unit:
-    /// `line`, in the comment-blanked text pest walked, is also the line
-    /// the user wrote it on.
-    fn record_debug_info(&mut self, addr: u64, line: usize) {
-        let file = self.sources[self.current_unit_index].filename.clone();
-        self.debug_info.insert(addr, SourceLoc { file, line });
     }
 }

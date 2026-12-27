@@ -182,7 +182,7 @@ impl MMixAssembler {
 
         let mut result = Vec::new();
         for value in values_pair.into_inner() {
-            let (line, col) = value.line_col();
+            let (line, col) = self.position(&value);
             let text = value.as_str().trim();
             if Self::is_bare_empty_string(&Self::data_expr(value.clone())?) {
                 self.warn(
@@ -232,11 +232,11 @@ impl MMixAssembler {
         let mut parts = Children::of(pair);
         let lhs = parts.required()?;
         let lhs_rule = lhs.as_rule();
-        let (line, col) = lhs.line_col();
+        let (line, col) = self.position(&lhs);
         let raw_name = lhs.as_str().to_string();
         let _is_keyword = parts.next(); // Skip "IS" keyword
         let value_pair = parts.required()?;
-        let (vline, vcol) = value_pair.line_col();
+        let (vline, vcol) = self.position(&value_pair);
 
         self.scan_uses_for_redefinition(&value_pair);
         let symbol_type = match self.eval_expr(value_pair)? {

@@ -11,7 +11,7 @@ pub use debugger::{
     Command, Debugger, PrintFormat, entry_point, parse_command, start_program, write_image,
 };
 pub use mmix::{Host, MMix, SpecialReg, StdHost, Stop, TrapCode, ValueFormat};
-pub use mmixal::{MMixAssembler, SourceLoc};
+pub use mmixal::{MMixAssembler, Preprocessor, SourceLoc};
 pub use mmo::MmoDecoder;
 pub use source_file::read_source;
 

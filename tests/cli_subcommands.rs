@@ -442,8 +442,8 @@ fn run_greg_base_address_fixture_passes() {
 
 // ── an input contributing no source: diagnostic, not a panic ─────────────────
 //
-// resolve_includes trims away a blank segment; an input made entirely of
-// such segments collects zero translation units.
+// An input that holds only blanks, and includes only blanks, contributes no
+// source.
 
 #[test]
 fn check_empty_file_exits_one() {
@@ -1084,6 +1084,210 @@ fn mmixdb_stdin_option_missing_file_exits_one() {
     );
 }
 
+// ── preprocess ───────────────────────────────────────────────────────────────
+
+fn scratch_directory(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("checksmix_{}_{}", name, std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// What `preprocess` prints for `include_main.mms`.
+fn preprocessed_include_main() -> String {
+    let main = fixture("include_main.mms");
+    let lib = fixture("include_lib.mms");
+    format!(
+        "# 2 \"{main}\"\n        LOC     #100\n\
+         # 2 \"{lib}\"\n:LibHalt        TRAP    0,Halt,0\n\
+         # 4 \"{main}\"\nMain    PUSHJ   $0,:LibHalt\n",
+        main = main.display(),
+        lib = lib.display(),
+    )
+}
+
+#[test]
+fn preprocess_prints_the_documented_example() {
+    let directory = scratch_directory("preprocess_example");
+    let host = "% header\nMain    SET     $1,1\nINCLUDE lib.mms\n        TRAP    0,Halt,0\n";
+    std::fs::write(directory.join("a.mms"), host).unwrap();
+    std::fs::write(directory.join("lib.mms"), "Inc     ADD     $1,$1,1\n").unwrap();
+
+    let out = checksmix()
+        .args(["preprocess", "a.mms"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "# 2 \"a.mms\"\nMain    SET     $1,1\n# 1 \"lib.mms\"\nInc     ADD     $1,$1,1\n\
+         # 4 \"a.mms\"\n        TRAP    0,Halt,0\n"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn preprocess_prints_several_files_with_includes_expanded() {
+    let second = fixture("hello.mms");
+    let alone = checksmix().arg("preprocess").arg(&second).output().unwrap();
+    let out = checksmix()
+        .arg("preprocess")
+        .arg(fixture("include_main.mms"))
+        .arg(&second)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        preprocessed_include_main() + &String::from_utf8(alone.stdout).unwrap()
+    );
+}
+
+#[test]
+fn preprocess_writes_the_output_file_it_is_given() {
+    let directory = scratch_directory("preprocess_output");
+    for flag in ["-o", "--output"] {
+        let output = directory.join("out.mms");
+        let out = checksmix()
+            .args(["preprocess", flag])
+            .arg(&output)
+            .arg(fixture("include_main.mms"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        assert!(out.stdout.is_empty(), "{flag}");
+        assert_eq!(
+            std::fs::read_to_string(&output).unwrap(),
+            preprocessed_include_main(),
+            "{flag}"
+        );
+        std::fs::remove_file(&output).unwrap();
+    }
+
+    let out = checksmix()
+        .args(["preprocess", "-o"])
+        .arg(directory.join("absent").join("out.mms"))
+        .arg(fixture("hello.mms"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("error writing '"), "stderr: {stderr}");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn preprocess_reports_loading_errors_as_check_does() {
+    let directory = scratch_directory("preprocess_errors");
+    let broken_include = directory.join("broken_include.mms");
+    std::fs::write(&broken_include, "INCLUDE gone.mms\n").unwrap();
+    let inputs = [
+        directory.join("absent.mms"),
+        broken_include,
+        fixture("empty.mms"),
+    ];
+
+    for input in &inputs {
+        let run = |command: &str| checksmix().arg(command).arg(input).output().unwrap();
+        let checked = run("check");
+        let preprocessed = run("preprocess");
+        assert_eq!(preprocessed.status.code(), Some(1), "{}", input.display());
+        assert!(preprocessed.stdout.is_empty(), "{}", input.display());
+        assert_eq!(
+            String::from_utf8_lossy(&preprocessed.stderr),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn preprocess_passes_a_syntax_error_through() {
+    let out = checksmix()
+        .arg("preprocess")
+        .arg(fixture("include_bad_lib.mms"))
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("THIS_IS_NOT_A_REAL_MNEMONIC $0,$1,$2"),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preprocess_refuses_a_file_name_holding_a_double_quote() {
+    let directory = scratch_directory("preprocess_quote");
+    let input = directory.join("say\"so.mms");
+    std::fs::write(&input, "Main    TRAP    0,Halt,0\n").unwrap();
+    let output = directory.join("out.mms");
+
+    let to_stdout = checksmix().arg("preprocess").arg(&input).output().unwrap();
+    let to_file = checksmix()
+        .args(["preprocess", "-o"])
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+
+    for out in [to_stdout, to_file] {
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("say\"so.mms"), "stderr: {stderr}");
+        assert!(stderr.contains("double quote"), "stderr: {stderr}");
+    }
+    assert!(!output.exists(), "a refused output leaves no file");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn mmixasm_lists_the_files_named_on_the_command_line() {
+    let directory = scratch_directory("mmixasm_listing");
+    let main = fixture("include_main.mms");
+    let out = mmixasm()
+        .arg("-o")
+        .arg(directory.join("out.mmo"))
+        .arg(&main)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with(&format!("Assembling: {}\n", main.display())),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("include_lib.mms"), "stdout: {stdout}");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn mmixdb_shows_source_text_after_an_include_and_from_preprocessed_source() {
+    let directory = scratch_directory("mmixdb_preprocessed");
+    let main = fixture("include_main.mms");
+    let preprocessed = directory.join("preprocessed.mms");
+    let written = checksmix()
+        .args(["preprocess", "-o"])
+        .arg(&preprocessed)
+        .arg(&main)
+        .status()
+        .unwrap();
+    assert!(written.success());
+    let current_line = format!("{}:4\tMain    PUSHJ   $0,:LibHalt\n", main.display());
+
+    for input in [&main, &preprocessed] {
+        let out = output_with_stdin(mmixdb().arg(input), b"quit\n");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains(&current_line), "stdout: {stdout}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 // ── a closed stdout: exit 141 with no panic ──────────────────────────────────
 
 #[cfg(unix)]
@@ -1188,6 +1392,25 @@ mod broken_pipe {
         assert_flood_stops_when_the_reader_leaves(child);
 
         let _ = std::fs::remove_file(&tmp_mmo);
+    }
+
+    #[test]
+    fn preprocess_exits_141_when_the_reader_is_gone() {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let mut child = checksmix()
+            .args(["preprocess"])
+            .arg(fixture("hello.mms"))
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr_reader = drain(child.stderr.take().unwrap());
+
+        let status = wait_within(&mut child, STDIN_TIMEOUT);
+        assert_stopped_in_silence(status, &stderr_reader.join().unwrap());
     }
 
     #[test]

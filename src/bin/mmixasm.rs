@@ -1,5 +1,5 @@
 /// MMIX Assembler - Compile .mms assembly files to .mmo object code
-use checksmix::{MMixAssembler, read_source};
+use checksmix::{MMixAssembler, Preprocessor, read_source};
 use clap::Parser;
 use std::fs;
 use std::io::{self, Write};
@@ -61,7 +61,8 @@ fn main() {
         .output
         .unwrap_or_else(|| inputs[0].with_extension("mmo"));
 
-    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut preprocessor = Preprocessor::new();
+    let mut names = Vec::new();
     for path in &inputs {
         let src = read_source(path).unwrap_or_else(|err| {
             eprintln!("Error reading '{}': {}", path.display(), err);
@@ -72,34 +73,29 @@ fn main() {
             .map(|s| s.to_string())
             .unwrap_or_else(|| path.display().to_string());
         let base = path.parent().unwrap_or_else(|| Path::new("."));
-        let units = MMixAssembler::resolve_includes(&src, &name, base, &read_source)
+        let contributed = preprocessor
+            .add_source_with_includes(src, &name, base, &read_source)
             .unwrap_or_else(|err| {
                 eprintln!("{}", err);
                 process::exit(1);
             });
-        // A trimmed-away segment (blank space, or an INCLUDE resolving to
-        // nothing) leaves this input with no translation unit at all.
-        if units.is_empty() {
+        if !contributed {
             eprintln!("Error: '{}' contributed no source", path.display());
             process::exit(1);
         }
-        sources.extend(units);
+        names.push(name);
     }
 
-    if sources.len() == 1 {
-        outln!("Assembling: {}", sources[0].0);
+    if names.len() == 1 {
+        outln!("Assembling: {}", names[0]);
     } else {
-        outln!("Assembling {} inputs:", sources.len());
-        for (n, _) in &sources {
-            outln!("  {}", n);
+        outln!("Assembling {} inputs:", names.len());
+        for name in &names {
+            outln!("  {}", name);
         }
     }
 
-    let (first_name, first_src) = &sources[0];
-    let mut assembler = MMixAssembler::new(first_src, first_name);
-    for (n, s) in sources.iter().skip(1) {
-        assembler.add_source(s, n);
-    }
+    let mut assembler = MMixAssembler::from_preprocessor(preprocessor);
 
     if let Err(e) = assembler.parse() {
         eprintln!("{}", e);

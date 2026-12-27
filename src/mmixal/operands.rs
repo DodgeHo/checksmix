@@ -22,7 +22,7 @@ impl MMixAssembler {
         pair: pest::iterators::Pair<Rule>,
         mnem: &str,
     ) -> Result<ZForm, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let text = pair.as_str().trim();
         match self.eval_expr(pair)? {
             ExprValue::Register(r) => {
@@ -84,7 +84,7 @@ impl MMixAssembler {
         max: u64,
         mnem: &str,
     ) -> Result<u64, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let text = pair.as_str().trim();
         self.field_value(self.parse_number(pair)?, max, mnem, text, line, col)
     }
@@ -157,7 +157,7 @@ impl MMixAssembler {
         pair: pest::iterators::Pair<Rule>,
         mnem: &str,
     ) -> Result<u8, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let text = pair.as_str().trim();
         match self.eval_expr(pair)? {
             ExprValue::Register(r) => self.require_register_in_range(r, line, col),
@@ -200,7 +200,7 @@ impl MMixAssembler {
         &self,
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<(u8, u8), String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         match self.eval_expr(pair)? {
             ExprValue::Register(r) => {
                 let reg = self.require_register_in_range(r, line, col)?;
@@ -228,7 +228,7 @@ impl MMixAssembler {
 
     /// Evaluate `pair` (an `expr`) and demand a pure value.
     pub(super) fn parse_number(&self, pair: pest::iterators::Pair<Rule>) -> Result<u64, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         let value = self.eval_expr(pair)?;
         self.require_pure(value, line, col)
     }
@@ -255,7 +255,7 @@ impl MMixAssembler {
     /// Evaluate `pair` (an `expr`) and demand a register, range-checked
     /// 0..=255.
     pub(super) fn parse_register(&self, pair: pest::iterators::Pair<Rule>) -> Result<u8, String> {
-        let (line, col) = pair.line_col();
+        let (line, col) = self.position(&pair);
         match self.eval_expr(pair)? {
             ExprValue::Register(r) => self.require_register_in_range(r, line, col),
             ExprValue::Pure(v) => Err(format!(

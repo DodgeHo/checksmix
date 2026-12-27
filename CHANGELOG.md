@@ -1,3 +1,17 @@
+1.0.0 (unreleased)
+
+* `checksmix preprocess` prints `.mms` source as the assembler reads it, with every `INCLUDE` expanded. The library offers the same through the new `Preprocessor` type and `MMixAssembler::from_preprocessor`
+
+* The assembler reads a line directive, `# 13 "foo.mms"` or `# 13:5 "foo.mms"`, in any source, and reports the file, line and column it gives
+
+* **Breaking: a string ends on its own line.** A string that crosses a line reports a syntax error, where it used to take the line ending into the string
+
+* **Breaking: `MMixAssembler::resolve_includes` is gone.** Load source with `Preprocessor::add_source_with_includes`, then assemble it with `MMixAssembler::from_preprocessor`
+
+* The assembler uses far less memory on large programs. `checksmix check` on a million statements peaks at 317 MB, from 4.6 GB, and on 300,000 at 99 MB, from 1.4 GB
+
+* `mmixdb` shows the source text of a line that follows an `INCLUDE`, where it used to show an empty line
+
 0.9.3 (2026-12-26)
 
 * **Breaking: the `debug "text"` directive is gone.** `TrapCode::Debug`, `MMix::set_debug_strings`, `MMixAssembler::debug_strings` and `MmoDecoder::debug_strings` are removed with it, and `Debug` is no longer a predefined symbol. A `debug` line reports `syntax error: unknown operation`. `TRAP 0,#82` halts as an unsimulated trap, like any other unlisted code. The decoder skips a `#4442` `lop_spec` record in an object an earlier version wrote, so that object still loads, and `BSPEC #4442` assembles like any other type.
