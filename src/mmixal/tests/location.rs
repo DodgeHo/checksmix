@@ -251,6 +251,14 @@ fn test_a_greg_label_past_the_end_names_a_register_not_an_address() {
     assert_eq!(asm.symbols.get("A"), Some(&SymbolType::Register(254)));
 }
 
+#[test]
+fn test_a_greg_local_label_past_the_end_names_a_register_not_an_address() {
+    let source = "\tLOC #FFFFFFFFFFFFFFFC\n\tTETRA 0\n2H GREG 5\n";
+    let mut asm = MMixAssembler::new(source, "<test>");
+    asm.parse().unwrap();
+    assert_eq!(asm.local_labels[2], [SymbolType::Register(254)]);
+}
+
 /// Parses one bare statement for a direct `second_pass_statement` call,
 /// bypassing `parse_two_pass`'s two-pass walk entirely.
 fn lone_statement(source: &'static str) -> pest::iterators::Pair<'static, Rule> {
