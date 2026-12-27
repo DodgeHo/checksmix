@@ -326,7 +326,7 @@ fn run_places_a_byte_order_mark_prefixed_source_at_its_loc() {
 #[test]
 fn run_reads_a_second_byte_order_mark_as_text() {
     // `bom_bom_loc.mms` opens with two byte order marks; the second is a
-    // stray character on line 1, which blanks the line as it does for
+    // stray character on line 1, which makes the line a comment as it does for
     // `MMixAssembler::new`, so `Main` assembles at 0.
     let status = checksmix()
         .args(["run"])
@@ -593,9 +593,9 @@ fn mmixdb_empty_file_among_others_still_exits_one() {
 
 // ── regression: legitimate zero-instruction inputs stay unaffected ───────────
 //
-// The guard keys off resolved units, never instruction count: a comment-only
-// file and a definitions-only module both contribute source and must keep
-// exiting 0 on `check`.
+// The guard keys off the source an input contributes, never instruction
+// count: a comment-only file and a definitions-only module both contribute
+// source and must keep exiting 0 on `check`.
 
 #[test]
 fn check_comment_only_file_exits_zero() {
@@ -640,7 +640,7 @@ fn build_source_with_no_instructions_writes_an_object() {
         assert_eq!(out.status.code(), Some(0), "{fixture_name}: {stderr}");
         assert!(
             !stderr.contains("contributed no source"),
-            "{fixture_name} resolves to a unit; stderr: {stderr}"
+            "{fixture_name} contributes source; stderr: {stderr}"
         );
         assert!(written, "{fixture_name}: no object written");
     }
@@ -662,7 +662,7 @@ fn mmixasm_source_with_no_instructions_writes_an_object() {
         assert_eq!(out.status.code(), Some(0), "{fixture_name}: {stderr}");
         assert!(
             !stderr.contains("contributed no source"),
-            "{fixture_name} resolves to a unit; stderr: {stderr}"
+            "{fixture_name} contributes source; stderr: {stderr}"
         );
         assert!(written, "{fixture_name}: no object written");
     }

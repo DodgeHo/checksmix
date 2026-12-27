@@ -462,7 +462,7 @@ fn test_slash_in_column_one_discards_the_line() {
 fn test_a_letter_colon_or_underscore_in_column_one_still_opens_a_label() {
     // The pairing that makes column 1 a label rule rather than a
     // comment rule: the set that opens a statement here is exactly the
-    // set the blanking predicate keeps.
+    // set the comment rule keeps.
     let mut asm = MMixAssembler::new("Main HALT\n:Foo HALT\n_Bar HALT", "<test>");
     asm.parse()
         .unwrap_or_else(|e| panic!("failed to parse: {e}"));

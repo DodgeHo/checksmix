@@ -23,8 +23,8 @@ fn test_addr_for_line_round_trips_with_source_loc() {
     );
 }
 
-/// `source_text` returns the ORIGINAL line (a whole-line comment as the
-/// user wrote it), not the blanked text the parser walks.
+/// `source_text` returns the ORIGINAL line, a whole-line comment as the user
+/// wrote it included, although the parser never reads that line.
 #[test]
 fn test_source_text_returns_original_not_preprocessed() {
     let source = "% a note\nStart\tADDU\t$1,$2,3\n";
@@ -130,10 +130,9 @@ fn test_source_loc_maps_the_data_region_independently() {
     assert_eq!(asm.source_loc(cells + 24), None);
 }
 
-/// Duplicate-name translation units: reverse lookups (`addr_for_line`,
-/// `source_text`) resolve to the FIRST unit with that filename in
-/// command-line order, while `source_loc` (keyed by address) stays
-/// unambiguous regardless.
+/// Two sources under one name: `source_text` reads the FIRST in command-line
+/// order and `addr_for_line` returns the lowest address, while `source_loc`
+/// (keyed by address) stays unambiguous regardless.
 #[test]
 fn test_source_text_resolves_duplicate_filename_to_first_unit() {
     let mut asm = MMixAssembler::new("First\tHALT\n", "dup.mms");
