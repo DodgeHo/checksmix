@@ -103,8 +103,9 @@ it. A statement after `;` may have a label, even on an indented line:
 
 **Comment lines.** A line is a comment if its first character, in column 1, is
 anything but an ASCII letter, a digit, `:`, `_` or a blank. Lines that start
-with `%`, `*`, `#`, `/`, `-` or `;` are all comments. This rule does not cover
-indented lines. An indented `* note` is an unknown operation, and an indented
+with `%`, `*`, `#`, `/`, `-` or `;` are all comments, except that `#` can open a
+[line directive](#line-directives). This rule does not cover indented lines. An
+indented `* note` is an unknown operation, and an indented
 `; HALT` assembles the `HALT`. Start an indented comment with `%`.
 
 **Remarks.** Commentary after a statement needs no marker. MMIXAL ignores
@@ -168,7 +169,8 @@ An empty string inside a larger expression is an error.
 
 An operator before a string applies to its first character, and one after it to
 its last. `BYTE 1+"ace"+2,0` emits `b`, `c`, `g` and 0. In parentheses a string
-must be one character long. Only data directives accept strings.
+must be one character long. Only data directives accept strings. A string ends
+on the line where it starts.
 
 **Alignment.** The assembler rounds the location counter up to a multiple of 4
 before an instruction or a `TETRA`, 2 before a `WYDE` and 8 before an `OCTA`. A
@@ -312,8 +314,29 @@ numbers.
 `INCLUDE` needs a line of its own, without a label. The file name runs to the
 end of the line or to a `%`, so a `;` becomes part of the name.
 
-`mmixdb` shows no source text for the lines of a file that follow its first
-`INCLUDE`.
+### Line directives
+
+A line directive says where the next line came from. Errors, warnings and
+`mmixdb` then name that file and line:
+
+```
+# 13 "foo.mms"
+        ADD     $1,$2,$3    % line 13 of foo.mms
+        SET     $4,5        % line 14 of foo.mms
+```
+
+`# 13:5 "foo.mms"` also gives the column where the next line starts, for that
+line alone. Without it the column is 1. The first form is MMIXAL's, and the
+column is a checksmix extension.
+
+The `#` must be in column 1. Any other line that starts with `#` is a comment.
+
+`checksmix preprocess` prints a program with every `INCLUDE` expanded and
+comment lines removed, using line directives to keep each position:
+
+```
+checksmix preprocess main.mms lib.mms -o combined.mms
+```
 
 ### Global symbols and PREFIX
 
