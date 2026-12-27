@@ -1,8 +1,12 @@
-0.9.3 (unreleased)
+0.9.3 (2026-12-26)
 
 * **Breaking: the `debug "text"` directive is gone.** `TrapCode::Debug`, `MMix::set_debug_strings`, `MMixAssembler::debug_strings` and `MmoDecoder::debug_strings` are removed with it, and `Debug` is no longer a predefined symbol. A `debug` line reports `syntax error: unknown operation`. `TRAP 0,#82` halts as an unsimulated trap, like any other unlisted code. The decoder skips a `#4442` `lop_spec` record in an object an earlier version wrote, so that object still loads, and `BSPEC #4442` assembles like any other type.
 
 * When an instruction raises two enabled exceptions, the one that does not trip now sets its event bit in `rA`, where it used to be lost: an overflowing `FMUL` with O and X enabled trips to `O_Handler` and leaves the X event set
+
+* A source file that is not valid UTF-8 is still refused, but the error now says where the bad byte is: `line 1: byte #E9 at offset 5 is not valid UTF-8`, where it read `stream did not contain valid UTF-8`. The library exports the reader as `read_source`
+
+* `M-x mmixdb` in Emacs starts the debugger in the current buffer's folder, where it used to move to the program's folder, so a program finds its files at the same paths as in a shell
 
 0.9.2 (2026-11-30)
 
