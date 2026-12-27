@@ -12,6 +12,14 @@
 
 * `mmixdb` shows the source text of a line that follows an `INCLUDE`, where it used to show an empty line
 
+* `INCLUDE` keeps every leading `..` of a path, so `INCLUDE ../../x.mms` reads the file two directories up. The second `..` used to cancel the first, and `x.mms` was read instead
+
+* `checksmix preprocess`, `checksmix build` and `mmixasm` refuse an output that is also an input, an `INCLUDE`d file among them, with `output 'm.mms' is also an input`. They used to replace the source and exit 0
+
+* A source file with a carriage return within a line is refused, with `line 3: a carriage return within the line; save the file with LF or CRLF line endings`. A file with old Mac line endings used to assemble its first statement and drop the rest
+
+* `INCLUDE` nests at most 200 files deep, and the next one reports `INCLUDE nested more than 200 files deep`. A chain of some thousands used to overflow the stack and abort
+
 0.9.3 (2026-12-26)
 
 * **Breaking: the `debug "text"` directive is gone.** `TrapCode::Debug`, `MMix::set_debug_strings`, `MMixAssembler::debug_strings` and `MmoDecoder::debug_strings` are removed with it, and `Debug` is no longer a predefined symbol. A `debug` line reports `syntax error: unknown operation`. `TRAP 0,#82` halts as an unsimulated trap, like any other unlisted code. The decoder skips a `#4442` `lop_spec` record in an object an earlier version wrote, so that object still loads, and `BSPEC #4442` assembles like any other type.

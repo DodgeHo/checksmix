@@ -309,7 +309,7 @@ The path is relative to the directory of the file that contains the `INCLUDE`,
 and may be in double quotes. Included files may include others. A file that
 includes itself, directly or through another, is an error, and so is a file that
 cannot be read. Errors inside an included file name that file and its own line
-numbers.
+numbers. `INCLUDE`s nest at most 200 files deep.
 
 `INCLUDE` needs a line of its own, without a label. The file name runs to the
 end of the line or to a `%`, so a `;` becomes part of the name.

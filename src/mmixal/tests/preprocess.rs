@@ -2,8 +2,10 @@
 //! the printed form and the pieces the assembler parses.
 
 use super::*;
+use std::cell::RefCell;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread;
 
 /// `root`, read as `name`, with every `INCLUDE` expanded from `files`.
 fn expanded(name: &str, root: &str, files: Vec<(&str, &str)>) -> Preprocessor {
@@ -172,6 +174,116 @@ fn an_include_cycle_is_an_error() {
     assert!(err.contains("cycle"));
     assert!(err.contains("a.mms"));
     assert!(err.contains("b.mms"));
+}
+
+#[test]
+fn dot_dot_cancels_only_a_name() {
+    for (base, operand, expected) in [
+        ("", "../../x.mms", "../../x.mms"),
+        ("", "a/b/../../x.mms", "x.mms"),
+        ("", "a/../../x.mms", "../x.mms"),
+        ("", "../a/./../x.mms", "../x.mms"),
+        ("", "/../x.mms", "/x.mms"),
+        ("..", "../x.mms", "../../x.mms"),
+    ] {
+        let asked = RefCell::new(Vec::new());
+        let reader = |path: &Path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            Ok("SWYM\n".to_string())
+        };
+
+        Preprocessor::new()
+            .add_source_with_includes(
+                format!("INCLUDE {operand}\n"),
+                "root.mms",
+                Path::new(base),
+                &reader,
+            )
+            .unwrap();
+
+        assert_eq!(
+            asked.into_inner(),
+            [PathBuf::from(expected)],
+            "{operand} from '{base}'"
+        );
+    }
+}
+
+#[test]
+fn a_cycle_through_dot_dot_is_still_a_cycle() {
+    let reader = fixture_reader(vec![
+        ("../p.mms", "INCLUDE q.mms\n"),
+        ("../q.mms", "INCLUDE x/../p.mms\n"),
+    ]);
+
+    let err = Preprocessor::new()
+        .add_source_with_includes("INCLUDE ../p.mms\n", "root.mms", Path::new(""), &reader)
+        .unwrap_err();
+
+    assert_eq!(
+        err,
+        "../q.mms:1:1: include cycle detected: ../p.mms -> ../q.mms -> ../p.mms"
+    );
+}
+
+/// Expands a root that starts a chain of `depth` nested includes, the files
+/// named `1` to `depth` and the last holding `last`, on a thread with the 1 MB
+/// stack a WebAssembly build has.
+fn include_chain(depth: usize, last: &'static str) -> Result<bool, String> {
+    let expand = move || {
+        let reader = |path: &Path| {
+            let at: usize = path.to_str().unwrap().parse().unwrap();
+            Ok(if at < depth {
+                format!("INCLUDE {}\n", at + 1)
+            } else {
+                last.to_string()
+            })
+        };
+        Preprocessor::new().add_source_with_includes(
+            "INCLUDE 1\n",
+            "root.mms",
+            Path::new(""),
+            &reader,
+        )
+    };
+    thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(expand)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn includes_nest_two_hundred_files_deep() {
+    assert_eq!(include_chain(200, "SWYM\n"), Ok(true));
+}
+
+#[test]
+fn an_include_nested_more_than_two_hundred_files_deep_is_an_error() {
+    assert_eq!(
+        include_chain(201, "SWYM\n"),
+        Err("200:1:1: INCLUDE nested more than 200 files deep".to_string())
+    );
+}
+
+#[test]
+fn a_cycle_of_two_hundred_files_is_still_a_cycle() {
+    let err = include_chain(200, "INCLUDE 1\n").unwrap_err();
+
+    assert!(
+        err.starts_with("200:1:1: include cycle detected: 1 -> 2 -> "),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_file_included_many_times_at_one_level_is_not_nested() {
+    let root = "INCLUDE lib.mms\n".repeat(201);
+
+    let source = expanded("root.mms", &root, vec![("lib.mms", "SWYM\n")]);
+
+    assert_eq!(written(&source).matches("SWYM").count(), 201);
 }
 
 #[test]

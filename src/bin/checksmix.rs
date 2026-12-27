@@ -3,6 +3,7 @@ use checksmix::{
     entry_point, read_source, start_program, write_image,
 };
 use clap::{Parser, Subcommand};
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
@@ -234,31 +235,53 @@ fn dispatch_run(
     }
 }
 
-fn read_sources(paths: &[PathBuf]) -> Result<Preprocessor, String> {
+/// The sources at `paths`, and every file read to load them.
+fn read_sources(paths: &[PathBuf]) -> Result<(Preprocessor, Vec<PathBuf>), String> {
     let mut preprocessor = Preprocessor::new();
+    let inputs = RefCell::new(Vec::new());
+    let read = |path: &Path| {
+        inputs.borrow_mut().push(path.to_path_buf());
+        read_source(path)
+    };
     for path in paths {
-        let src = read_source(path)
-            .map_err(|err| format!("error reading '{}': {}", path.display(), err))?;
+        let src =
+            read(path).map_err(|err| format!("error reading '{}': {}", path.display(), err))?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         let name = path.to_string_lossy();
-        if !preprocessor.add_source_with_includes(src, &name, base, &read_source)? {
+        if !preprocessor.add_source_with_includes(src, &name, base, &read)? {
             return Err(format!("'{}' contributed no source", path.display()));
         }
     }
-    Ok(preprocessor)
+    Ok((preprocessor, inputs.into_inner()))
 }
 
-fn assemble_sources(paths: &[PathBuf]) -> Result<MMixAssembler, String> {
-    let mut asm = MMixAssembler::from_preprocessor(read_sources(paths)?);
+fn assemble_sources(paths: &[PathBuf]) -> Result<(MMixAssembler, Vec<PathBuf>), String> {
+    let (source, inputs) = read_sources(paths)?;
+    let mut asm = MMixAssembler::from_preprocessor(source);
     asm.parse()?;
     for warning in asm.warnings() {
         eprintln!("{}", warning);
     }
-    Ok(asm)
+    Ok((asm, inputs))
+}
+
+/// Ends the process if `output` is one of `inputs`, so no source is
+/// overwritten.
+fn refuse_input_as_output(output: &Path, inputs: &[PathBuf]) {
+    let Ok(target) = fs::canonicalize(output) else {
+        return;
+    };
+    if inputs
+        .iter()
+        .any(|input| fs::canonicalize(input).is_ok_and(|input| input == target))
+    {
+        eprintln!("output '{}' is also an input", output.display());
+        process::exit(1);
+    }
 }
 
 fn cmd_preprocess(files: &[PathBuf], output: Option<&Path>) {
-    let source = read_sources(files).unwrap_or_else(|e| {
+    let (source, inputs) = read_sources(files).unwrap_or_else(|e| {
         eprintln!("{}", e);
         process::exit(1);
     });
@@ -268,10 +291,13 @@ fn cmd_preprocess(files: &[PathBuf], output: Option<&Path>) {
         process::exit(1);
     });
     match output {
-        Some(path) => fs::write(path, &text).unwrap_or_else(|err| {
-            eprintln!("error writing '{}': {}", path.display(), err);
-            process::exit(1);
-        }),
+        Some(path) => {
+            refuse_input_as_output(path, &inputs);
+            fs::write(path, &text).unwrap_or_else(|err| {
+                eprintln!("error writing '{}': {}", path.display(), err);
+                process::exit(1);
+            });
+        }
         None => {
             let mut stdout = io::stdout().lock();
             if let Err(err) = stdout.write_all(&text).and_then(|()| stdout.flush()) {
@@ -282,7 +308,7 @@ fn cmd_preprocess(files: &[PathBuf], output: Option<&Path>) {
 }
 
 fn cmd_check(files: &[PathBuf]) {
-    let asm = assemble_sources(files).unwrap_or_else(|e| {
+    let (asm, _) = assemble_sources(files).unwrap_or_else(|e| {
         eprintln!("{}", e);
         process::exit(1);
     });
@@ -290,7 +316,7 @@ fn cmd_check(files: &[PathBuf]) {
 }
 
 fn cmd_build(files: &[PathBuf], output: Option<&Path>) {
-    let asm = assemble_sources(files).unwrap_or_else(|e| {
+    let (asm, inputs) = assemble_sources(files).unwrap_or_else(|e| {
         eprintln!("{}", e);
         process::exit(1);
     });
@@ -298,6 +324,7 @@ fn cmd_build(files: &[PathBuf], output: Option<&Path>) {
     let out_path = output
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| files[0].with_extension("mmo"));
+    refuse_input_as_output(&out_path, &inputs);
     fs::write(&out_path, &object_code).unwrap_or_else(|err| {
         eprintln!("error writing '{}': {}", out_path.display(), err);
         process::exit(1);
@@ -359,7 +386,7 @@ fn run_mms(filenames: &[String], value_format: ValueFormat, max_steps: Option<No
     outln!();
 
     let paths: Vec<PathBuf> = filenames.iter().map(PathBuf::from).collect();
-    let assembler = assemble_sources(&paths).unwrap_or_else(|e| {
+    let (assembler, _) = assemble_sources(&paths).unwrap_or_else(|e| {
         eprintln!("Error: {}", e);
         process::exit(1);
     });

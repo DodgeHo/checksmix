@@ -1,6 +1,7 @@
 /// MMIX Assembler - Compile .mms assembly files to .mmo object code
 use checksmix::{MMixAssembler, Preprocessor, read_source};
 use clap::Parser;
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,21 @@ fn stdout_failed(err: &io::Error) -> ! {
     }
     eprintln!("error writing to stdout: {err}");
     process::exit(1);
+}
+
+/// Ends the process if `output` is one of `inputs`, so no source is
+/// overwritten.
+fn refuse_input_as_output(output: &Path, inputs: &[PathBuf]) {
+    let Ok(target) = fs::canonicalize(output) else {
+        return;
+    };
+    if inputs
+        .iter()
+        .any(|input| fs::canonicalize(input).is_ok_and(|input| input == target))
+    {
+        eprintln!("output '{}' is also an input", output.display());
+        process::exit(1);
+    }
 }
 
 macro_rules! outln {
@@ -63,8 +79,13 @@ fn main() {
 
     let mut preprocessor = Preprocessor::new();
     let mut names = Vec::new();
+    let files_read = RefCell::new(Vec::new());
+    let read = |path: &Path| {
+        files_read.borrow_mut().push(path.to_path_buf());
+        read_source(path)
+    };
     for path in &inputs {
-        let src = read_source(path).unwrap_or_else(|err| {
+        let src = read(path).unwrap_or_else(|err| {
             eprintln!("Error reading '{}': {}", path.display(), err);
             process::exit(1);
         });
@@ -74,7 +95,7 @@ fn main() {
             .unwrap_or_else(|| path.display().to_string());
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         let contributed = preprocessor
-            .add_source_with_includes(src, &name, base, &read_source)
+            .add_source_with_includes(src, &name, base, &read)
             .unwrap_or_else(|err| {
                 eprintln!("{}", err);
                 process::exit(1);
@@ -111,6 +132,7 @@ fn main() {
     outln!("Generated {} bytes of object code", object_code.len());
 
     // Write the output file
+    refuse_input_as_output(&output_file, &files_read.borrow());
     fs::write(&output_file, &object_code).unwrap_or_else(|err| {
         eprintln!("Error writing '{}': {}", output_file.display(), err);
         process::exit(1);

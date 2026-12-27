@@ -57,7 +57,9 @@ source files as the assembler reads them, with every
 .B INCLUDE
 expanded and comment lines removed, to standard output or to the file
 .B \-o
-names. A line directive,
+names. That file may not be one of the inputs, an
+.BR INCLUDE d
+file among them. A line directive,
 .B "# 13 \(dqfoo.mms\(dq"
 or
 .BR "# 13:5 \(dqfoo.mms\(dq" ,
@@ -73,6 +75,11 @@ Assemble one or more
 source files into a single
 .B .mmo
 object file. Multiple inputs are assembled into one shared symbol space.
+The object file,
+.B \-o
+or the default, may not be one of the inputs, an
+.BR INCLUDE d
+file among them.
 .PP
 .B build
 and

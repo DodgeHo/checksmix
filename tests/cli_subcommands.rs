@@ -1,7 +1,7 @@
 #![cfg(feature = "cli")]
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1254,6 +1254,174 @@ fn preprocess_refuses_a_file_name_holding_a_double_quote() {
         assert!(stderr.contains("double quote"), "stderr: {stderr}");
     }
     assert!(!output.exists(), "a refused output leaves no file");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn run_reads_an_include_two_directories_up() {
+    let directory = scratch_directory("include_two_up");
+    let inner = directory.join("a").join("b");
+    std::fs::create_dir_all(&inner).unwrap();
+    let exits_with = |status| format!("Main    SET     $255,{status}\n        TRAP    0,Halt,0\n");
+    std::fs::write(directory.join("x.mms"), exits_with(11)).unwrap();
+    std::fs::write(inner.join("x.mms"), exits_with(22)).unwrap();
+    std::fs::write(inner.join("m.mms"), "        INCLUDE ../../x.mms\n").unwrap();
+
+    let out = hermetic_output(checksmix().args(["run", "m.mms"]).current_dir(&inner));
+
+    assert_eq!(
+        out.status.code(),
+        Some(11),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+// ── an output that is an input ───────────────────────────────────────────────
+
+const ROOT_SOURCE: &str = "% my notes\n        INCLUDE i.mms\nMain    TRAP    0,Halt,0\n";
+const INCLUDED_SOURCE: &str = "X       IS      1\n";
+
+/// Every command that writes a file, ready to take the output path.
+fn writing_commands() -> [(&'static str, Command); 3] {
+    let mut preprocess = checksmix();
+    preprocess.args(["preprocess", "-o"]);
+    let mut build = checksmix();
+    build.args(["build", "-o"]);
+    let mut assemble = mmixasm();
+    assemble.arg("-o");
+    [
+        ("preprocess", preprocess),
+        ("build", build),
+        ("mmixasm", assemble),
+    ]
+}
+
+/// A directory holding `m.mms`, which includes `i.mms`.
+fn program_with_an_include(name: &str) -> PathBuf {
+    let directory = scratch_directory(name);
+    std::fs::write(directory.join("m.mms"), ROOT_SOURCE).unwrap();
+    std::fs::write(directory.join("i.mms"), INCLUDED_SOURCE).unwrap();
+    directory
+}
+
+fn assert_refuses_output(out: &Output, output: &str, context: &str) {
+    assert_eq!(out.status.code(), Some(1), "{context}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("output '{output}' is also an input\n"),
+        "{context}"
+    );
+}
+
+fn assert_sources_unchanged(directory: &Path, context: &str) {
+    for (file, text) in [("m.mms", ROOT_SOURCE), ("i.mms", INCLUDED_SOURCE)] {
+        assert_eq!(
+            std::fs::read_to_string(directory.join(file)).unwrap(),
+            text,
+            "{context}: {file}"
+        );
+    }
+}
+
+#[test]
+fn an_output_that_is_an_input_is_refused() {
+    let directory = program_with_an_include("output_is_input");
+    let mut outputs = vec!["m.mms", "./m.mms", "i.mms"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("m.mms", directory.join("link.mms")).unwrap();
+        outputs.push("link.mms");
+    }
+
+    for output in outputs {
+        for (name, mut cmd) in writing_commands() {
+            let context = format!("{name} -o {output}");
+
+            let out = hermetic_output(cmd.args([output, "m.mms"]).current_dir(&directory));
+
+            assert_refuses_output(&out, output, &context);
+            assert_sources_unchanged(&directory, &context);
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_default_output_that_is_an_input_is_refused() {
+    let directory = scratch_directory("default_output_is_input");
+    let program = "Main    TRAP    0,Halt,0\n";
+    std::fs::write(directory.join("s.mmo"), program).unwrap();
+    let includer = format!("        INCLUDE t.mmo\n{program}");
+    std::fs::write(directory.join("t.mms"), includer).unwrap();
+    std::fs::write(directory.join("t.mmo"), INCLUDED_SOURCE).unwrap();
+
+    for (input, output, text) in [
+        ("s.mmo", "s.mmo", program),
+        ("t.mms", "t.mmo", INCLUDED_SOURCE),
+    ] {
+        let mut build = checksmix();
+        build.arg("build");
+        for (name, mut cmd) in [("build", build), ("mmixasm", mmixasm())] {
+            let context = format!("{name} {input}");
+
+            let out = hermetic_output(cmd.arg(input).current_dir(&directory));
+
+            assert_refuses_output(&out, output, &context);
+            assert_eq!(
+                std::fs::read_to_string(directory.join(output)).unwrap(),
+                text,
+                "{context}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn an_output_that_is_another_file_is_replaced() {
+    let directory = program_with_an_include("output_is_another");
+
+    for (name, mut cmd) in writing_commands() {
+        std::fs::write(directory.join("old.out"), "stale").unwrap();
+
+        let out = hermetic_output(cmd.args(["old.out", "m.mms"]).current_dir(&directory));
+
+        assert_eq!(out.status.code(), Some(0), "{name}");
+        assert_ne!(
+            std::fs::read(directory.join("old.out")).unwrap(),
+            b"stale",
+            "{name}"
+        );
+        assert_sources_unchanged(&directory, name);
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_program_that_fails_to_assemble_reports_its_own_error_over_its_output() {
+    let directory = scratch_directory("output_is_broken_input");
+    let broken = "Main    NOSUCH  $1\n";
+    std::fs::write(directory.join("bad.mms"), broken).unwrap();
+
+    for (name, mut cmd) in writing_commands() {
+        if name == "preprocess" {
+            continue;
+        }
+
+        let out = hermetic_output(cmd.args(["bad.mms", "bad.mms"]).current_dir(&directory));
+
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("NOSUCH"), "{name}: {stderr}");
+        assert!(!stderr.contains("also an input"), "{name}: {stderr}");
+        assert_eq!(
+            std::fs::read_to_string(directory.join("bad.mms")).unwrap(),
+            broken,
+            "{name}"
+        );
+    }
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

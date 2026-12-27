@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// The U+FEFF a UTF-8 file may open with.
@@ -15,6 +15,8 @@ const MAX_EMPTY_LINES: usize = 7;
 
 /// The largest line or column a line directive holds.
 const MAX_DIRECTIVE_NUMBER: usize = 999_999_999;
+
+const MAX_INCLUDE_DEPTH: usize = 200;
 
 /// MMIXAL source as the assembler reads it: the lines it parses, in assembly
 /// order, each with the file, line and column it came from.
@@ -218,9 +220,9 @@ impl Preprocessor {
     ///
     /// # Errors
     ///
-    /// An `INCLUDE` that re-enters a file still being expanded, or whose file
-    /// `read` cannot supply, is an error naming the line. An error leaves the
-    /// `Preprocessor` unchanged.
+    /// An `INCLUDE` that re-enters a file still being expanded, that nests
+    /// more than 200 files deep, or whose file `read` cannot supply, is an
+    /// error naming the line. An error leaves the `Preprocessor` unchanged.
     pub fn add_source_with_includes<R>(
         &mut self,
         source: impl Into<String>,
@@ -440,6 +442,11 @@ impl Preprocessor {
                 names.join(" -> ")
             ));
         }
+        if expansion.chain.len() >= MAX_INCLUDE_DEPTH {
+            return Err(format!(
+                "{site}: INCLUDE nested more than {MAX_INCLUDE_DEPTH} files deep"
+            ));
+        }
 
         let text = (expansion.read)(&target).map_err(|err| {
             format!(
@@ -578,17 +585,17 @@ fn include_operand(line: &str) -> Option<String> {
 /// (unlike `fs::canonicalize`, which would defeat the injected reader in unit
 /// tests and can fail on a nonexistent path).
 fn normalize_lexically(path: &Path) -> PathBuf {
-    use std::path::Component;
-
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !result.pop() {
-                    result.push("..");
+            Component::ParentDir => match result.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    result.pop();
                 }
-            }
+                Some(Component::RootDir) => {}
+                _ => result.push(".."),
+            },
             other => result.push(other.as_os_str()),
         }
     }
