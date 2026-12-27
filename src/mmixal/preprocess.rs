@@ -9,8 +9,8 @@ use std::sync::Arc;
 /// The U+FEFF a UTF-8 file may open with.
 const BYTE_ORDER_MARK: char = '\u{FEFF}';
 
-/// The most dropped lines [`Preprocessor::write_to`] prints as empty lines; a
-/// longer gap prints a line directive.
+/// The most blank lines [`Preprocessor::write_to`] prints as they were; a
+/// longer stretch prints a line directive.
 const MAX_EMPTY_LINES: usize = 7;
 
 /// The largest line or column a line directive holds.
@@ -240,7 +240,8 @@ impl Preprocessor {
 
     /// Prints every kept line, followed by a newline, with a line directive
     /// wherever a reader would otherwise give the line another file, line or
-    /// column. A gap of up to seven dropped lines prints as empty lines.
+    /// column, and wherever it dropped a comment. Up to seven blank lines in a
+    /// row stay as empty lines.
     ///
     /// # Errors
     ///
@@ -250,13 +251,14 @@ impl Preprocessor {
     pub fn write_to<W: Write>(&self, out: W) -> io::Result<()> {
         let mut out = io::BufWriter::new(out);
         for source in &self.sources {
-            let mut expected: Option<(&str, usize)> = None;
+            let mut expected: Option<(&Run, usize)> = None;
             for run in &self.runs[source.runs.clone()] {
                 let Position { file, line, column } = &run.start;
                 match expected {
-                    Some((name, next))
-                        if name == &**file
+                    Some((last, next))
+                        if last.start.file == *file
                             && *column == 1
+                            && self.only_blanks_between(last, run)
                             && (next..=next + MAX_EMPTY_LINES).contains(line) =>
                     {
                         for _ in next..*line {
@@ -270,7 +272,7 @@ impl Preprocessor {
                 if !text.ends_with('\n') {
                     out.write_all(b"\n")?;
                 }
-                expected = Some((file, line + line_count(text)));
+                expected = Some((run, line + line_count(text)));
             }
             if source.has_text && source.runs.is_empty() {
                 write_directive(&mut out, &source.name, 1, 1)?;
@@ -309,6 +311,15 @@ impl Preprocessor {
             let held = self.files.iter().find(|held| &*held.name == file)?;
             held.text.lines().nth(line.checked_sub(1)?)
         })
+    }
+
+    /// Whether `run` follows `last` in one file with nothing but blanks between.
+    fn only_blanks_between(&self, last: &Run, run: &Run) -> bool {
+        last.file == run.file
+            && self.files[run.file]
+                .text
+                .get(last.bytes.end..run.bytes.start)
+                .is_some_and(|dropped| dropped.trim().is_empty())
     }
 
     fn text(&self, run: &Run) -> &str {

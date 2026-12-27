@@ -438,11 +438,25 @@ fn the_documented_example_prints_exactly() {
 }
 
 #[test]
-fn a_gap_of_seven_lines_prints_empty_and_of_eight_prints_a_directive() {
-    let printed = |comments: usize| {
+fn a_dropped_comment_prints_a_directive() {
+    let mut source = Preprocessor::new();
+    source.add_source(
+        "Main SWYM\n% one comment\n SWYM\n\n% ====\n% Test 1\n% ====\n\n SWYM\n",
+        "a.mms",
+    );
+
+    assert_eq!(
+        written(&source),
+        "# 1 \"a.mms\"\nMain SWYM\n# 3 \"a.mms\"\n SWYM\n# 9 \"a.mms\"\n SWYM\n"
+    );
+}
+
+#[test]
+fn up_to_seven_blank_lines_stay_and_eight_print_a_directive() {
+    let printed = |blanks: usize| {
         let mut source = Preprocessor::new();
         source.add_source(
-            format!("Main SWYM\n{}SWYM\n", "%\n".repeat(comments)),
+            format!("Main SWYM\n{}SWYM\n", " \n".repeat(blanks)),
             "a.mms",
         );
         written(&source)
@@ -456,6 +470,18 @@ fn a_gap_of_seven_lines_prints_empty_and_of_eight_prints_a_directive() {
         printed(8),
         "# 1 \"a.mms\"\nMain SWYM\n# 10 \"a.mms\"\nSWYM\n"
     );
+}
+
+#[test]
+fn printed_source_prints_the_same_again() {
+    let mut source = Preprocessor::new();
+    source.add_source("% top\nMain SWYM\n% note\n SWYM\n\n SWYM\n", "a.mms");
+    let printed = written(&source);
+
+    let mut again = Preprocessor::new();
+    again.add_source(printed.clone(), "printed.mms");
+
+    assert_eq!(written(&again), printed);
 }
 
 #[test]
