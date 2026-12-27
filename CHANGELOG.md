@@ -1,4 +1,4 @@
-1.0.0 (unreleased)
+0.10.0 (2026-12-26)
 
 * `checksmix preprocess` prints `.mms` source as the assembler reads it, with every `INCLUDE` expanded. The library offers the same through the new `Preprocessor` type and `MMixAssembler::from_preprocessor`
 
