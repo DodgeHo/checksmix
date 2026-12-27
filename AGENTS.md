@@ -92,8 +92,9 @@ Two commits on a feature branch (`claude/<topic>`), landed together:
 3. Bump `Cargo.toml` to `X.Y.(Z+1)`, run `cargo check` so `Cargo.lock`
    refreshes, and commit both as `chore: X.Y.(Z+1)` — this is S, staging the
    next release.
-4. FF-merge into `main`; push `main`, then the tag — `deploy-crate` publishes
-   on tag push and refuses a tag whose commit is not on `main`.
+4. Open a pull request, then FF-merge into `main`; push `main`, then the tag —
+   `deploy-crate` publishes on tag push and refuses a tag whose commit is not
+   on `main`.
 5. Delete the feature branch (local and remote).
 
 The tag version equals the code version at the tagged commit.
