@@ -13,6 +13,7 @@ use crate::mmixal::{MMixAssembler, SymbolType};
 use crate::mmo::derive_rg;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The MMIX text/data segment boundary. Mirrors `run_mms`'s fallback
 /// (`src/bin/checksmix.rs`): when no `Main` label exists, the entry point is
@@ -288,7 +289,7 @@ pub struct Debugger {
     mmix: MMix,
     assembler: MMixAssembler,
     entry: u64,
-    primary_file: Option<String>,
+    primary_file: Option<Arc<str>>,
     breakpoints: BTreeSet<u64>,
     /// Set when a resume saw the program halt, so a later resume refuses
     /// rather than executing past the end of the image. `reset` clears it.
@@ -327,7 +328,7 @@ impl Debugger {
         write_image(&mut mmix, &assembler);
         let entry = entry_point(&assembler);
         start_program(&mut mmix, entry);
-        let primary_file = assembler.source_loc(entry).map(|loc| loc.file.clone());
+        let primary_file = assembler.source_loc(entry).map(|loc| Arc::clone(&loc.file));
         Debugger {
             mmix,
             assembler,
@@ -454,10 +455,10 @@ impl Debugger {
 
     /// The source line the PC sits on, owned so a stepping loop can keep it
     /// across the machine mutations it makes.
-    fn origin_line(&self) -> Option<(String, usize)> {
+    fn origin_line(&self) -> Option<(Arc<str>, usize)> {
         self.assembler
             .source_loc(self.mmix.get_pc())
-            .map(|loc| (loc.file.clone(), loc.line))
+            .map(|loc| (Arc::clone(&loc.file), loc.line))
     }
 
     /// `continue`: single-step from the current PC until the PC's tetra
@@ -733,10 +734,10 @@ impl Debugger {
             .collect()
     }
 
-    fn current_file(&self) -> Option<String> {
+    fn current_file(&self) -> Option<Arc<str>> {
         self.assembler
             .source_loc(self.mmix.get_pc())
-            .map(|loc| loc.file.clone())
+            .map(|loc| Arc::clone(&loc.file))
             .or_else(|| self.primary_file.clone())
     }
 
@@ -842,7 +843,11 @@ fn holds_breakpoint(breakpoints: &BTreeSet<u64>, pc: u64) -> bool {
 /// Whether `pc` has reached a source line other than `origin`. An address
 /// with no source location answers false: it is inside no line, so it is not
 /// a new one.
-fn reached_new_line(assembler: &MMixAssembler, pc: u64, origin: &Option<(String, usize)>) -> bool {
+fn reached_new_line(
+    assembler: &MMixAssembler,
+    pc: u64,
+    origin: &Option<(Arc<str>, usize)>,
+) -> bool {
     let Some(loc) = assembler.source_loc(pc) else {
         return false;
     };

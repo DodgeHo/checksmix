@@ -77,7 +77,7 @@ mod closed_leaks {
     pub struct ObjectFileGenerator;
 
     /// ```compile_fail
-    /// let file = String::from("a.mms");
+    /// let file: std::sync::Arc<str> = "a.mms".into();
     /// let line = 1;
     /// let _ = checksmix::SourceLoc { file, line };
     /// ```
@@ -86,7 +86,7 @@ mod closed_leaks {
     /// let mut asm = checksmix::MMixAssembler::new("LOC #100\nHALT\n", "a.mms");
     /// asm.parse().unwrap();
     /// let loc = asm.source_loc(0x100).unwrap();
-    /// assert_eq!((loc.file.as_str(), loc.line), ("a.mms", 2));
+    /// assert_eq!((&*loc.file, loc.line), ("a.mms", 2));
     /// assert_eq!(loc, loc);
     /// ```
     pub struct SourceLocLiteral;

@@ -84,8 +84,8 @@ fn included_lines_carry_the_included_files_own_name() {
         vec![("lib.mms", "OCTA 1\n")],
     ));
 
-    assert_eq!(asm.source_loc(0).unwrap().file, "lib.mms");
-    assert_eq!(asm.source_loc(8).unwrap().file, "root.mms");
+    assert_eq!(&*asm.source_loc(0).unwrap().file, "lib.mms");
+    assert_eq!(&*asm.source_loc(8).unwrap().file, "root.mms");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_file_without_a_final_newline_keeps_its_last_line_apart() {
     for (label, address, file, line) in [("X", 0, "lib.mms", 1), ("Y", 4, "root.mms", 2)] {
         assert_eq!(asm.labels[label], address, "{label}");
         let loc = asm.source_loc(address).unwrap();
-        assert_eq!((loc.file.as_str(), loc.line), (file, line), "{label}");
+        assert_eq!((&*loc.file, loc.line), (file, line), "{label}");
     }
 }
 
@@ -366,7 +366,7 @@ fn an_include_resolves_against_the_real_file_not_the_directives() {
         )
         .unwrap();
 
-    assert_eq!(assembled(source).source_loc(0).unwrap().file, "lib.mms");
+    assert_eq!(&*assembled(source).source_loc(0).unwrap().file, "lib.mms");
 }
 
 #[test]
@@ -506,7 +506,10 @@ fn a_root_file_with_a_byte_order_mark_and_an_include_on_line_one_expands() {
     let with_mark = expand(&format!("{BOM}{root}"), "OCTA 1\n");
 
     assert_eq!(written(&with_mark), written(&expand(root, "OCTA 1\n")));
-    assert_eq!(assembled(with_mark).source_loc(0).unwrap().file, "lib.mms");
+    assert_eq!(
+        &*assembled(with_mark).source_loc(0).unwrap().file,
+        "lib.mms"
+    );
 }
 
 #[test]
@@ -917,7 +920,7 @@ fn positions_past_the_first_piece_are_right() {
             "{warning}"
         );
         let mark = asm.source_loc(asm.labels["Mark"]).unwrap();
-        assert_eq!((mark.file.as_str(), mark.line), ("root.mms", 1202 + offset));
+        assert_eq!((&*mark.file, mark.line), ("root.mms", 1202 + offset));
 
         let faulty = format!("{root}        SET     $1,nowhere\n");
         let err = error_of(expanded("root.mms", &faulty, vec![("lib.mms", "SWYM\n")]));

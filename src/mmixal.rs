@@ -601,7 +601,7 @@ pub struct MMixAssembler {
     /// The source position of the line the pass is walking.
     origin: Origin,
     /// The file of the line the pass is walking.
-    current_filename: String,
+    current_filename: Arc<str>,
     /// Active PREFIX value applied to unqualified identifiers.
     /// Names starting with ':' bypass the prefix.
     current_prefix: String,
@@ -613,9 +613,9 @@ pub struct MMixAssembler {
     predefined_symbols: HashMap<String, SymbolType>,
     /// First-definition site for user-defined labels: stored name -> (filename, line).
     /// Predefined symbols are not tracked here, so user code may shadow them.
-    label_origins: HashMap<String, (String, usize)>,
+    label_origins: HashMap<String, (Arc<str>, usize)>,
     /// First-definition site for user-defined IS/GREG symbols.
-    symbol_origins: HashMap<String, (String, usize)>,
+    symbol_origins: HashMap<String, (Arc<str>, usize)>,
     pub(crate) instructions: Vec<(u64, MMixInstruction)>,
     current_addr: u64,
     /// Whether the location counter has passed `#FFFFFFFFFFFFFFFF`: the
@@ -655,19 +655,19 @@ pub struct MMixAssembler {
     local_pending_digit: Option<u8>,
     /// Every `LOCAL` declaration seen in pass 1: the declared register, and
     /// the site for the end-of-assembly threshold diagnostic.
-    local_declarations: Vec<(u8, String, usize, usize)>,
+    local_declarations: Vec<(u8, Arc<str>, usize, usize)>,
     /// Whether the walk is currently between a `BSPEC` and its `ESPEC`.
     in_special_mode: bool,
     /// Where the currently open `BSPEC` was written, for the
     /// unterminated-at-end-of-input diagnostic.
-    bspec_open_site: Option<(String, usize, usize)>,
+    bspec_open_site: Option<(Arc<str>, usize, usize)>,
     /// Every `BSPEC` block pass 2 assembled, in source order; what
     /// `generate_object_code` hands the `.mmo` writer.
     special_blocks: Vec<crate::mmo::SpecialBlock>,
     /// First (file, line) a still-predefined name was named in an operand.
     /// A later label/IS/GREG redefining that name is an error exactly when
     /// this is populated: the reference already saw the predefined value.
-    predefined_used_at: HashMap<String, (String, usize)>,
+    predefined_used_at: HashMap<String, (Arc<str>, usize)>,
     /// Every warning the last `parse()` raised, in source order: a data
     /// value that overflowed its unit or a bare empty string. `parse()`
     /// still returns `Ok` when these are the only findings.
@@ -677,10 +677,13 @@ pub struct MMixAssembler {
 /// The original (user-facing) source location of an assembled instruction:
 /// the file as given on the command line, or the name an `INCLUDE` or a line
 /// directive gives it, and the 1-based line there.
+///
+/// `file` is a shared pointer, so cloning a location is cheap. Compare names by
+/// their text: two locations from one file can hold separate pointers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SourceLoc {
-    pub file: String,
+    pub file: Arc<str>,
     pub line: usize,
 }
 
@@ -852,7 +855,7 @@ impl MMixAssembler {
         }
 
         Self {
-            current_filename: preprocessor.first_name().to_string(),
+            current_filename: preprocessor.first_name(),
             source: Arc::new(preprocessor),
             piece_size: PIECE_SIZE,
             origin: Origin::default(),
@@ -939,7 +942,7 @@ impl MMixAssembler {
     /// Records an item of `size` bytes at `addr`, from line `line` of the
     /// current file.
     fn record_debug_info(&mut self, addr: u64, line: usize, size: u64) {
-        let file = self.current_filename.clone();
+        let file = Arc::clone(&self.current_filename);
         let loc = SourceLoc { file, line };
         match self.debug_info.entry(addr) {
             Entry::Occupied(mut emitted) => emitted.get_mut().loc = loc,
@@ -960,7 +963,7 @@ impl MMixAssembler {
     pub fn addr_for_line(&self, file: &str, line: usize) -> Option<u64> {
         self.debug_info
             .iter()
-            .find(|(_, emitted)| emitted.loc.file == file && emitted.loc.line == line)
+            .find(|(_, emitted)| &*emitted.loc.file == file && emitted.loc.line == line)
             .map(|(&addr, _)| addr)
     }
 

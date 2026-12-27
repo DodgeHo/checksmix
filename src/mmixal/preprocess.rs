@@ -102,7 +102,7 @@ pub(super) struct Origin {
 }
 
 impl Origin {
-    pub(super) fn file(&self) -> &str {
+    pub(super) fn file(&self) -> &Arc<str> {
         &self.start.file
     }
 
@@ -283,8 +283,11 @@ impl Preprocessor {
     }
 
     /// The name of the first source added.
-    pub(super) fn first_name(&self) -> &str {
-        self.sources.first().map_or("", |source| &source.name)
+    pub(super) fn first_name(&self) -> Arc<str> {
+        self.sources
+            .first()
+            .map(|source| Arc::clone(&source.name))
+            .unwrap_or_default()
     }
 
     pub(super) fn pieces(&self, size: usize) -> Pieces<'_> {

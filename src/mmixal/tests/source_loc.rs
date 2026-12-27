@@ -1,6 +1,7 @@
 //! Tests for source-level debug info: SourceLoc, source_loc, addr_for_line and source_text.
 
 use super::*;
+use std::path::Path;
 
 // ---- Source-level debug info (SourceLoc / source_loc / addr_for_line /
 // source_text): pc.1 of the mmixdb effort. ----------------------------
@@ -141,4 +142,38 @@ fn test_source_text_resolves_duplicate_filename_to_first_unit() {
 
     let text = asm.source_text("dup.mms", 1).unwrap();
     assert!(text.contains("First"));
+}
+
+#[test]
+fn test_locations_from_one_file_share_its_name() {
+    let mut source = Preprocessor::new();
+    source
+        .add_source_with_includes(
+            "\tSET\t$1,1\n\tSET\t$2,2\n\tINCLUDE lib.mms\n\tSET\t$5,5\n",
+            "root.mms",
+            Path::new(""),
+            &|_: &Path| Ok("\tSET\t$3,3\n\tSET\t$4,4\n".to_string()),
+        )
+        .unwrap();
+    let mut asm = MMixAssembler::from_preprocessor(source);
+    asm.parse().unwrap();
+    let file = |addr| Arc::clone(&asm.source_loc(addr).unwrap().file);
+
+    assert_eq!(&*file(0), "root.mms");
+    assert!(Arc::ptr_eq(&file(0), &file(4)));
+    assert!(Arc::ptr_eq(&file(0), &file(16)));
+    assert_eq!(&*file(8), "lib.mms");
+    assert!(Arc::ptr_eq(&file(8), &file(12)));
+}
+
+#[test]
+fn test_lines_after_a_line_directive_share_its_name() {
+    let source = "\tSET\t$1,1\n# 10 \"other.mms\"\n\tSET\t$2,2\n\tSET\t$3,3\n";
+    let mut asm = MMixAssembler::new(source, "root.mms");
+    asm.parse().unwrap();
+    let file = |addr| Arc::clone(&asm.source_loc(addr).unwrap().file);
+
+    assert_eq!(&*file(0), "root.mms");
+    assert_eq!(&*file(4), "other.mms");
+    assert!(Arc::ptr_eq(&file(4), &file(8)));
 }

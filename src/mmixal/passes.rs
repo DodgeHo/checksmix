@@ -15,7 +15,7 @@ use tracing::debug;
 /// A name at which a directive read the start of a comment in pass 1.
 struct CommentName {
     qualified: String,
-    file: String,
+    file: Arc<str>,
     line: usize,
     column: usize,
 }
@@ -38,7 +38,7 @@ impl MMixAssembler {
     /// names are inputs and stay.
     fn reset_parse_state(&mut self) {
         self.origin = Origin::default();
-        self.current_filename = self.source.first_name().to_string();
+        self.current_filename = self.source.first_name();
         self.current_prefix.clear();
         self.labels.clear();
         self.symbols = self.predefined_symbols.clone();
@@ -183,8 +183,8 @@ impl MMixAssembler {
         let Some(origin) = piece.origin(line) else {
             return;
         };
-        if self.current_filename != origin.file() {
-            origin.file().clone_into(&mut self.current_filename);
+        if !Arc::ptr_eq(&self.current_filename, origin.file()) {
+            self.current_filename = Arc::clone(origin.file());
         }
         self.origin = origin.clone();
     }
@@ -316,7 +316,7 @@ impl MMixAssembler {
         let (line, column) = self.position(&name);
         Some(CommentName {
             qualified: self.qualify_name(name.as_str()),
-            file: self.current_filename.clone(),
+            file: Arc::clone(&self.current_filename),
             line,
             column,
         })
@@ -630,7 +630,7 @@ impl MMixAssembler {
         self.scan_uses_for_redefinition(&operand);
         let reg = self.parse_register(operand)?;
         self.local_declarations
-            .push((reg, self.current_filename.clone(), line, col));
+            .push((reg, Arc::clone(&self.current_filename), line, col));
         Ok(())
     }
 
@@ -657,7 +657,7 @@ impl MMixAssembler {
             ));
         }
         self.in_special_mode = true;
-        self.bspec_open_site = Some((self.current_filename.clone(), line, col));
+        self.bspec_open_site = Some((Arc::clone(&self.current_filename), line, col));
         Ok(())
     }
 

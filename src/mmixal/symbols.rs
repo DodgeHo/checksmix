@@ -4,6 +4,7 @@ use super::MMixAssembler;
 use super::Rule;
 use super::SymbolType;
 use super::expressions::ExprValue;
+use std::sync::Arc;
 
 impl MMixAssembler {
     /// Apply the active PREFIX to a raw identifier. The root prefix is the
@@ -83,7 +84,7 @@ impl MMixAssembler {
         let name = self.qualify_name(raw);
         if self.check_definable(&name, SymbolType::Constant(addr), line, col)? {
             self.label_origins
-                .insert(name.clone(), (self.current_filename.clone(), line));
+                .insert(name.clone(), (Arc::clone(&self.current_filename), line));
             self.labels.insert(name, addr);
         }
         Ok(())
@@ -100,7 +101,7 @@ impl MMixAssembler {
         let name = self.qualify_name(raw);
         if self.check_definable(&name, ty, line, col)? {
             self.symbol_origins
-                .insert(name.clone(), (self.current_filename.clone(), line));
+                .insert(name.clone(), (Arc::clone(&self.current_filename), line));
             self.symbols.insert(name, ty);
         }
         Ok(())
@@ -115,7 +116,7 @@ impl MMixAssembler {
             && !self.predefined_used_at.contains_key(name)
         {
             self.predefined_used_at
-                .insert(name.to_string(), (self.current_filename.clone(), line));
+                .insert(name.to_string(), (Arc::clone(&self.current_filename), line));
         }
     }
 
