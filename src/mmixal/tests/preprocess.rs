@@ -98,6 +98,49 @@ fn host_line_numbers_stay_absolute_after_an_include() {
 }
 
 #[test]
+fn a_source_of_include_lines_holds_what_they_include() {
+    let reader = fixture_reader(vec![("lib.mms", "SWYM\n")]);
+
+    let contributed = Preprocessor::new().add_source_with_includes(
+        "INCLUDE lib.mms\n",
+        "root.mms",
+        Path::new(""),
+        &reader,
+    );
+
+    assert_eq!(contributed, Ok(true));
+}
+
+#[test]
+fn a_file_included_twice_expands_twice() {
+    let source = expanded(
+        "root.mms",
+        "INCLUDE lib.mms\nINCLUDE lib.mms\n",
+        vec![("lib.mms", "SWYM\n")],
+    );
+
+    assert_eq!(
+        written(&source),
+        "# 1 \"lib.mms\"\nSWYM\n# 1 \"lib.mms\"\nSWYM\n"
+    );
+}
+
+#[test]
+fn a_file_without_a_final_newline_keeps_its_last_line_apart() {
+    let asm = assembled(expanded(
+        "root.mms",
+        "INCLUDE lib.mms\nY SWYM\n",
+        vec![("lib.mms", "X SWYM")],
+    ));
+
+    for (label, address, file, line) in [("X", 0, "lib.mms", 1), ("Y", 4, "root.mms", 2)] {
+        assert_eq!(asm.labels[label], address, "{label}");
+        let loc = asm.source_loc(address).unwrap();
+        assert_eq!((loc.file.as_str(), loc.line), (file, line), "{label}");
+    }
+}
+
+#[test]
 fn a_nested_include_resolves_against_the_including_files_directory() {
     let mut source = Preprocessor::new();
     let reader = fixture_reader(vec![
@@ -164,6 +207,9 @@ fn a_failed_include_leaves_the_preprocessor_unchanged() {
     assert_eq!(written(&source), before);
     assert_eq!(source.source_text("lib.mms", 1), None);
     assert_eq!(source.source_text("root.mms", 1), None);
+    let mut alone = MMixAssembler::new("SWYM\n", "first.mms");
+    alone.parse().unwrap();
+    assert_eq!(assembled(source).instructions, alone.instructions);
 }
 
 #[test]
