@@ -452,6 +452,20 @@ fn a_dropped_comment_prints_a_directive() {
 }
 
 #[test]
+fn a_dropped_include_prints_a_directive() {
+    let source = expanded(
+        "t.mms",
+        "Main SWYM\nINCLUDE none.mms\n SWYM\n",
+        vec![("none.mms", "% c\n")],
+    );
+
+    assert_eq!(
+        written(&source),
+        "# 1 \"t.mms\"\nMain SWYM\n# 3 \"t.mms\"\n SWYM\n"
+    );
+}
+
+#[test]
 fn up_to_seven_blank_lines_stay_and_eight_print_a_directive() {
     let printed = |blanks: usize| {
         let mut source = Preprocessor::new();

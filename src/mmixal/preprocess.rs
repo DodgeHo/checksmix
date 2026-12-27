@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// The U+FEFF a UTF-8 file may open with.
 const BYTE_ORDER_MARK: char = '\u{FEFF}';
 
-/// The most blank lines [`Preprocessor::write_to`] prints as they were; a
+/// The most blank lines [`Preprocessor::write_to`] prints as empty lines; a
 /// longer stretch prints a line directive.
 const MAX_EMPTY_LINES: usize = 7;
 
@@ -240,8 +240,8 @@ impl Preprocessor {
 
     /// Prints every kept line, followed by a newline, with a line directive
     /// wherever a reader would otherwise give the line another file, line or
-    /// column, and wherever it dropped a comment. Up to seven blank lines in a
-    /// row stay as empty lines.
+    /// column, and wherever it dropped a comment, an `INCLUDE` or a line
+    /// directive. Up to seven blank lines in a row print as empty lines.
     ///
     /// # Errors
     ///
@@ -256,10 +256,8 @@ impl Preprocessor {
                 let Position { file, line, column } = &run.start;
                 match expected {
                     Some((last, next))
-                        if last.start.file == *file
-                            && *column == 1
-                            && self.only_blanks_between(last, run)
-                            && (next..=next + MAX_EMPTY_LINES).contains(line) =>
+                        if self.only_blanks_between(last, run)
+                            && *line <= next + MAX_EMPTY_LINES =>
                     {
                         for _ in next..*line {
                             out.write_all(b"\n")?;

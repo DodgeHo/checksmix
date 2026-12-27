@@ -137,7 +137,8 @@ enum Command {
         files: Vec<PathBuf>,
     },
     /// Print .mms source(s) as the assembler reads them, with INCLUDE
-    /// expanded and a line directive wherever the position changes
+    /// expanded and a line directive wherever the position changes or a
+    /// comment was dropped
     Preprocess {
         /// Output file (default: standard output)
         #[arg(short = 'o', long, value_name = "OUT")]
