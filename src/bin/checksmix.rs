@@ -261,21 +261,23 @@ fn cmd_preprocess(files: &[PathBuf], output: Option<&Path>) {
         eprintln!("{}", e);
         process::exit(1);
     });
-    let Some(out_path) = output else {
-        if let Err(err) = source.write_to(io::stdout().lock()) {
-            stdout_failed(&err);
-        }
-        return;
-    };
     let mut text = Vec::new();
     source.write_to(&mut text).unwrap_or_else(|err| {
         eprintln!("{}", err);
         process::exit(1);
     });
-    fs::write(out_path, &text).unwrap_or_else(|err| {
-        eprintln!("error writing '{}': {}", out_path.display(), err);
-        process::exit(1);
-    });
+    match output {
+        Some(path) => fs::write(path, &text).unwrap_or_else(|err| {
+            eprintln!("error writing '{}': {}", path.display(), err);
+            process::exit(1);
+        }),
+        None => {
+            let mut stdout = io::stdout().lock();
+            if let Err(err) = stdout.write_all(&text).and_then(|()| stdout.flush()) {
+                stdout_failed(&err);
+            }
+        }
+    }
 }
 
 fn cmd_check(files: &[PathBuf]) {

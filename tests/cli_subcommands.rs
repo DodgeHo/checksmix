@@ -1227,17 +1227,29 @@ fn preprocess_refuses_a_file_name_holding_a_double_quote() {
     std::fs::write(&input, "Main    TRAP    0,Halt,0\n").unwrap();
     let output = directory.join("out.mms");
 
-    let to_stdout = checksmix().arg("preprocess").arg(&input).output().unwrap();
+    let printable = fixture("hello.mms");
+    let to_stdout = checksmix()
+        .arg("preprocess")
+        .arg(&printable)
+        .arg(&input)
+        .output()
+        .unwrap();
     let to_file = checksmix()
         .args(["preprocess", "-o"])
         .arg(&output)
+        .arg(&printable)
         .arg(&input)
         .output()
         .unwrap();
 
     for out in [to_stdout, to_file] {
         assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty(), "nothing prints before a refusal");
         let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.starts_with("cannot write a line directive for '"),
+            "stderr: {stderr}"
+        );
         assert!(stderr.contains("say\"so.mms"), "stderr: {stderr}");
         assert!(stderr.contains("double quote"), "stderr: {stderr}");
     }
