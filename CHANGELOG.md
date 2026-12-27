@@ -16,7 +16,7 @@
 
 * `checksmix preprocess`, `checksmix build` and `mmixasm` refuse an output that is also an input, an `INCLUDE`d file among them, with `output 'm.mms' is also an input`. They used to replace the source and exit 0
 
-* A source file with a carriage return within a line is refused, with `line 3: a carriage return within the line; save the file with LF or CRLF line endings`. A file with old Mac line endings used to assemble its first statement and drop the rest
+* **Breaking: a carriage return within a line is an error.** One in a comment or a string used to assemble. The error is `line 3: a carriage return within the line; save the file with LF or CRLF line endings`. A file with old Mac line endings used to assemble its first statement and drop the rest
 
 * `INCLUDE` nests at most 200 files deep, and the next one reports `INCLUDE nested more than 200 files deep`. A chain of some thousands used to overflow the stack and abort
 
