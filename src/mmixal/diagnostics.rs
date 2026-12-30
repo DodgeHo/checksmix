@@ -4,11 +4,52 @@ use super::MMixAssembler;
 use super::MMixalParser;
 use super::Rule;
 
+/// A byte offset in the piece being walked, with the line and column of the
+/// source there.
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    offset: usize,
+    line: usize,
+    column: usize,
+}
+
+impl Default for Mark {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            line: 1,
+            column: 1,
+        }
+    }
+}
+
 impl MMixAssembler {
     /// The line and column in the source of `pair`, a node of the line being
     /// walked.
     pub(super) fn position(&self, pair: &pest::iterators::Pair<Rule>) -> (usize, usize) {
-        self.origin.position(pair.line_col())
+        let Mark {
+            offset,
+            line,
+            column,
+        } = self.mark;
+        match pair.get_input().get(offset..pair.as_span().start()) {
+            Some(between) => (line, column + between.chars().count()),
+            None => self.origin.position(pair.line_col()),
+        }
+    }
+
+    /// Counts later positions from `pair`, which stands at `line` and `column`
+    /// of the source.
+    pub(super) fn count_from(
+        &mut self,
+        pair: &pest::iterators::Pair<Rule>,
+        (line, column): (usize, usize),
+    ) {
+        self.mark = Mark {
+            offset: pair.as_span().start(),
+            line,
+            column,
+        };
     }
 
     /// Prefix a statement's error with its own `{file}:{line}:{col}: ` when

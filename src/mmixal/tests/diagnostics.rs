@@ -878,3 +878,52 @@ fn test_locate_fallback_prefixes_an_unlocated_error_and_passes_a_located_one_thr
     let located = "<test>:1:1: symbol 'X' redefined (first defined at <test>:1)".to_string();
     assert_eq!(asm.locate_fallback(located.clone(), 3, 5), located);
 }
+
+const fn require_send_and_sync<T: Send + Sync>() {}
+const _: () = require_send_and_sync::<MMixAssembler>();
+
+fn assert_overflow_warnings(source: &str, sites: &[&str]) {
+    let mut asm = MMixAssembler::new(source, "<test>");
+    asm.parse()
+        .unwrap_or_else(|e| panic!("failed to parse {source:?}: {e}"));
+    let found: Vec<&str> = asm
+        .warnings()
+        .iter()
+        .map(|w| w.split_once(": warning: ").map_or(w.as_str(), |(at, _)| at))
+        .collect();
+    assert_eq!(found, sites, "warning sites for {source:?}");
+}
+
+#[test]
+fn test_each_statement_of_a_line_reports_its_own_column() {
+    assert_overflow_warnings(" BYTE 256;BYTE 256", &["<test>:1:7", "<test>:1:16"]);
+}
+
+#[test]
+fn test_a_column_counts_characters_rather_than_bytes() {
+    assert_overflow_warnings(
+        " BYTE \"é\";BYTE 256;BYTE 256",
+        &["<test>:1:16", "<test>:1:25"],
+    );
+}
+
+#[test]
+fn test_a_line_directive_column_offsets_the_next_line_alone() {
+    assert_overflow_warnings(
+        "# 13:5 \"foo.mms\"\n BYTE 256;BYTE 256\n BYTE 256;BYTE 256",
+        &[
+            "foo.mms:13:11",
+            "foo.mms:13:20",
+            "foo.mms:14:7",
+            "foo.mms:14:16",
+        ],
+    );
+}
+
+#[test]
+fn test_a_later_statement_of_an_indented_line_locates_its_operand() {
+    assert_eq!(
+        assemble_err("    SET $1,1; SET $2,Undefined"),
+        "<test>:1:22: Undefined symbol: Undefined"
+    );
+}

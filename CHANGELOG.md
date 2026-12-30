@@ -4,6 +4,8 @@
 
 * **Breaking: `SourceLoc::file` is an `Arc<str>`.** Compare it with a `&str` as `&*loc.file == "a.mms"`. Locations from one file now share its name, so `checksmix check` on 300,000 statements peaks 11 MB lower under the name `a.mms` and 40 MB lower under a 107-character path, and with a label on every line 25 MB and 83 MB lower
 
+* A line of many statements assembles in time proportional to its length: `checksmix check` on 40,000 instructions joined with `;` takes 0.16 s, from 5.4 s
+
 0.10.0 (2026-12-26)
 
 * `checksmix preprocess` prints `.mms` source as the assembler reads it, with every `INCLUDE` expanded. The library offers the same through the new `Preprocessor` type and `MMixAssembler::from_preprocessor`

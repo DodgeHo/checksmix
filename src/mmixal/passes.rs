@@ -4,6 +4,7 @@ use super::MMixAssembler;
 use super::MMixalParser;
 use super::Rule;
 use super::SymbolType;
+use super::diagnostics::Mark;
 use super::instructions::MMixInstruction;
 use super::preprocess::{Origin, Piece};
 use super::tree::Children;
@@ -38,6 +39,7 @@ impl MMixAssembler {
     /// names are inputs and stay.
     fn reset_parse_state(&mut self) {
         self.origin = Origin::default();
+        self.mark = Mark::default();
         self.current_filename = self.source.first_name();
         self.current_prefix.clear();
         self.labels.clear();
@@ -167,8 +169,9 @@ impl MMixAssembler {
                 if pair.as_rule() == Rule::program {
                     for line_pair in pair.into_inner() {
                         if line_pair.as_rule() == Rule::line {
-                            let (line, _) = line_pair.line_col();
-                            self.enter(&piece, line);
+                            let at = line_pair.line_col();
+                            self.enter(&piece, at.0);
+                            self.count_from(&line_pair, self.origin.position(at));
                             visit(self, line_pair, piece.text())?;
                         }
                     }
@@ -211,6 +214,8 @@ impl MMixAssembler {
             }
             let indented = std::mem::take(&mut is_first_statement) && line_indented;
             let segment_start = stmt_pair.as_span().start();
+            let (line, col) = self.position(&stmt_pair);
+            self.count_from(&stmt_pair, (line, col));
             if indented
                 && let Some(label_pair) = Self::statement_label_pair(&stmt_pair)
                 && stmt_pair.as_span().end() > label_pair.as_span().end()
@@ -231,7 +236,6 @@ impl MMixAssembler {
             let bare_label = Self::statement_is_label_only(&stmt_pair)
                 .then(|| stmt_pair.clone().into_inner().next())
                 .flatten();
-            let (line, col) = self.position(&stmt_pair);
             self.first_pass_statement(stmt_pair)
                 .map_err(|e| self.locate_fallback(e, line, col))?;
             if let Some(label_pair) = bare_label {
@@ -256,6 +260,7 @@ impl MMixAssembler {
             match pair.as_rule() {
                 Rule::statement => {
                     let (line, col) = self.position(&pair);
+                    self.count_from(&pair, (line, col));
                     last_statement = Some(pair.clone());
                     self.second_pass_statement(pair)
                         .map_err(|e| self.locate_fallback(e, line, col))?;

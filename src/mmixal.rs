@@ -600,6 +600,9 @@ pub struct MMixAssembler {
     piece_size: usize,
     /// The source position of the line the pass is walking.
     origin: Origin,
+    /// Where the line or statement the pass is walking starts, past any leading
+    /// blanks. `position` counts from it.
+    mark: diagnostics::Mark,
     /// The file of the line the pass is walking.
     current_filename: Arc<str>,
     /// Active PREFIX value applied to unqualified identifiers.
@@ -859,6 +862,7 @@ impl MMixAssembler {
             source: Arc::new(preprocessor),
             piece_size: PIECE_SIZE,
             origin: Origin::default(),
+            mark: Default::default(),
             current_prefix: String::new(),
             labels: HashMap::new(),
             predefined_symbols: symbols.clone(),
